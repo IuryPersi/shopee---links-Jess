@@ -80,6 +80,12 @@ class TestAssinatura(unittest.TestCase):
         esperado = hashlib.sha256(b'1231700000000{"query":"x"}abc').hexdigest()
         self.assertEqual(assinar("123", "abc", 1700000000, '{"query":"x"}'), esperado)
 
+    def test_exemplo_oficial_da_documentacao_da_shopee(self):
+        # pagina "Authentication" da Open API de afiliados (AppId=123456, Secret=demo, 2020-01-01 UTC)
+        payload = '{"query":"{\\nbrandOffer{\\n    nodes{\\n        commissionRate\\n        offerName\\n    }\\n}\\n}"}'
+        self.assertEqual(assinar("123456", "demo", 1577836800, payload),
+                         "dc88d72feea70c80c52c3399751a7d34966763f51a7f056aa070a5e9df645412")
+
     def test_header_assina_o_corpo_exato(self):
         c, t = cliente([VAZIO])
         c.buscar_ofertas(keyword='panela "inox"')
