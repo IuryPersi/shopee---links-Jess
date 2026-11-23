@@ -61,6 +61,26 @@ fora da rodada automática (lado seguro). A confirmação é uma declaração da
 não uma prova do conteúdo do produto. O "link conferido" prova o redirecionamento
 e a marcação de afiliado, não a existência do produto.
 
+## Montar postagens em lote + De/Por pelas anotações (23/11/2026) — rodadas 62 a 66
+
+Ainda sem a Open API: vários produtos de uma vez (até 10, um por linha), preço de
+cada um anotado numa tabela própria (`precos_anotados`) e "De R$ X por R$ Y" quando
+as anotações comprovam a queda com o mesmo detector da rodada automática. Mais o
+botão **Copiar as N mensagens de hoje**.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 62 | **REPROVADO** (5): separador escondido (tabulação vertical, U+2028) cortava "Kit Mamadeira" em duas linhas; número antes do link virava preço; mudar a data no arquivo punha postagem antiga na lista do dia; queda de 70,001% passava arredondada; preço com 4.301 dígitos derrubava o lote | só `\n` separa produtos e o resto vira espaço (invisíveis somem); antes do link só numeração; `quando` e `ordem` assinados (lista `assinados`); limite de 70% com os mesmos valores da mensagem; preço acima de 40 caracteres recusado |
+| 63 | **REPROVADO** (2): corrigir um preço perto da meia-noite contava o dia que a própria correção apagava; "R$ 1 299,90" virava R$ 1,00 | histórico lido sem as anotações que a de agora substitui, no mesmo instante; número logo depois do preço = erro |
+| 64 | **REPROVADO** (2): "R$ 1 299,90," (com vírgula) escapava; ID de produto acima de 2^63 derrubava o lote no SQLite | qualquer coisa que comece por número depois do preço = erro; ID fora da faixa recusado e falha de um produto vira erro só da linha |
+| 65 | **REPROVADO** (1): "R$ 1 . 299,90" (ponto solto) escapava | o resto inteiro da linha depois do preço é conferido |
+| 66 | **APROVADO**, nenhum problema novo | — |
+
+**Riscos aceitos:** o "De" vem dos preços que a própria afiliada digitou (com link
+conferido); o robô aplica as regras rígidas do detector e recusa queda acima de 70%,
+mas não prova que ela digitou certo. Por isso a tela pede para conferir o preço no
+app. Nome de produto que comece por número logo depois do preço é recusado (lado seguro).
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

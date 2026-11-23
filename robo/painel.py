@@ -23,7 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .config import RAIZ, ler_env, ler_nicho
-from .postagem import MAX_POSTAGENS, TEXTO_CONFIRMACAO, VERSAO_POSTAGEM, registro_confiavel
+from .postagem import (MAX_LOTE, MAX_POSTAGENS, TAM_LOTE, TEXTO_CONFIRMACAO_LOTE, VERSAO_POSTAGEM, linha_de_preco,
+                       registro_confiavel)
 from .links import (ESTADOS_EXAME, ICONES, MAX_LINKS_COLADOS, VERSAO_CONFERENCIA, endereco_seguro, links_do_texto,
                     nivel_do_exame, texto_do_exame)
 from .texto import milhar, reais
@@ -140,9 +141,14 @@ border:1px solid var(--linha);border-radius:12px;padding:10px 12px}
 .res .r-ok .ic{color:var(--ok)}.res .r-aviso .ic{color:var(--aviso)}.res .r-erro .ic{color:var(--brasa)}
 .res .txt p{margin:0}
 .res .lk{color:var(--fraco);font-size:12px;word-break:break-all}
+.res .hist{color:var(--fraco);font-size:12px}
 .res .mini{min-width:150px}
 @media (max-width:600px){.res li{grid-template-columns:24px 1fr}.res .mini{grid-column:2}}
 code{background:#000;padding:1px 6px;border-radius:5px}
+.botoes{display:flex;gap:10px;flex-wrap:wrap}
+.secundario{background:transparent;color:var(--texto);border:1px solid var(--linha);border-radius:999px;padding:12px 20px;
+font:inherit;font-weight:700;cursor:pointer}
+.secundario:disabled{opacity:.55;cursor:wait}
 """
 
 JS = """
@@ -231,46 +237,70 @@ def _secao_postagem(est: dict) -> str:
         cfg = ler_nicho()
     except Exception:  # noqa: BLE001
         cfg = {}
+    hoje = datetime.now().date()
+    de_hoje: list[tuple[int, str]] = []
     for p in _ler_postagens():
         if p.get("ok") is True and not registro_confiavel(p, cfg):  # 46a: so o que confere de novo
-            p = {**p, "ok": False, "motivos": ["Registro não confere (arquivo alterado ou regra nova): "
+            p = {**p, "ok": False, "tipo": None, "motivos": ["Registro não confere (arquivo alterado ou regra nova): "
                                                "monte esta postagem de novo."]}
-        quando = ""
+        quando, dia = "", None
         try:
-            quando = datetime.fromisoformat(str(p.get("quando"))).strftime("%d/%m %H:%M")
+            momento = datetime.fromisoformat(str(p.get("quando")))
+            quando, dia = momento.strftime("%d/%m %H:%M"), momento.date()
         except ValueError:
             pass
-        if p.get("ok") is True and isinstance(p.get("mensagem"), str):
+        historico = f'<p class="hist">{e(str(p["historico"]))}</p>' if isinstance(p.get("historico"), str) else ""
+        preco_txt = e(reais(p["preco"])) if isinstance(p.get("preco"), (int, float)) and not isinstance(
+            p.get("preco"), bool) else ""
+        if p.get("tipo") == "anotacao" and p.get("ok") is not True:  # so anotou o preco: sem mensagem
+            cartoes.append(f"""<li class="r-aviso"><span class="ic">📝</span><div class="txt">
+<p><b>{e(str(p.get("nome", "")))}</b> · {preco_txt} · preço anotado</p>
+<p class="lk">{e(quando)}</p>{historico}</div><div></div></li>""")
+        elif p.get("ok") is True and isinstance(p.get("mensagem"), str):
+            # 62a rodada: so entra na lista do dia quem tem data e ordem ASSINADAS (mudar a data no
+            # arquivo quebra a assinatura; registro antigo, sem elas, fica so no seu cartao)
+            assinados = p.get("assinados") or []
+            if dia == hoje and "quando" in assinados and "ordem" in assinados and isinstance(p.get("ordem"), int):
+                de_hoje.append((p["ordem"], p["mensagem"]))
             avisos = "".join(f'<p class="aviso-card">⚠ {e(str(a))}</p>' for a in (p.get("avisos") or []))
             link = str(p.get("link") or "")
             abrir = (f'<a href="{e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a>'
                      if endereco_seguro(link) else "")
+            valor = e(linha_de_preco(p["preco"], p.get("preco_de")))  # ja conferido em registro_confiavel
             cartoes.append(f"""<li class="r-ok"><span class="ic">✓</span><div class="txt">
-<p><b>{e(str(p.get("emoji", "")))} {e(str(p.get("nome", "")))}</b> · {e(reais(p["preco"]) if isinstance(p.get("preco"), (int, float)) else "")}</p>
-<p class="lk">{e(quando)} · link conferido · confira o preço no app antes de postar</p>{avisos}</div>
+<p><b>{e(str(p.get("emoji", "")))} {e(str(p.get("nome", "")))}</b> · {valor}</p>
+<p class="hist">{e(quando)} · link conferido · confira o preço no app antes de postar</p>{historico}{avisos}</div>
 <div class="mini"><button type="button" data-copiar="{e(p["mensagem"])}">Copiar mensagem</button>
 <button type="button" data-copiar="{e(str(p.get("mensagem_feed", "")))}">Feed</button>{abrir}</div></li>""")
         else:
             motivos = "".join(f"<p>{e(str(m))}</p>" for m in (p.get("motivos") or ["não montou"]))
             cartoes.append(f"""<li class="r-erro"><span class="ic">✗</span><div class="txt">{motivos}
 <p class="lk">{e(quando)} · {e(str(p.get("link") or ""))}</p></div><div></div></li>""")
-    andando = (f'<div class="rodando">Montando a postagem… {int(time.time() - est["inicio"])}s</div>'
+    andando = (f'<div class="rodando">Conferindo os links na Shopee… {int(time.time() - est["inicio"])}s</div>'
                if rodando == "postagem" else "")
     aviso = f'<p class="aviso-card">{e(est["aviso_postagem"])}</p>' if est.get("aviso_postagem") else ""
     trava = " disabled" if rodando else ""
-    return f"""<details class="conferir" id="postagem" open><summary>Montar postagem</summary>
-<p class="dica">Achou a promoção na Shopee? Gere o link no <a href="https://affiliate.shopee.com.br/" target="_blank"
-rel="noopener noreferrer">painel de afiliados</a> (<b>Link personalizado</b>), cole aqui com o preço que está vendo e o robô
-confere o link e monta a mensagem. Mamadeira, bico, chupeta e fórmula são barrados (NBCAL).</p>
-<form method="post" action="/postagem" class="form-conferir">
-<input name="link" required maxlength="600" placeholder="Link de afiliado: https://s.shopee.com.br/…">
-<input name="preco" required maxlength="20" inputmode="decimal" placeholder="Preço agora, ex.: 29,90">
-<input name="nome" maxlength="150" placeholder="Nome do produto (só se o link não trouxer)">
+    # lista do dia: as mensagens prontas de hoje, na ordem em que foram montadas, uma depois da outra
+    todas = (f'<p><button type="button" class="atualizar" data-copiar="{e((chr(10) * 2).join(m for _, m in sorted(de_hoje)))}">'
+             f'Copiar as {len(de_hoje)} mensagens de hoje</button></p>' if len(de_hoje) > 1 else "")
+    exemplo = "https://s.shopee.com.br/AbC123 29,90\nhttps://s.shopee.com.br/XyZ789 R$ 54,90 Almofada de Amamentação"
+    return f"""<details class="conferir" id="postagem" open><summary>Montar postagens</summary>
+<p class="dica">Achou promoções na Shopee? Gere os links no <a href="https://affiliate.shopee.com.br/" target="_blank"
+rel="noopener noreferrer">painel de afiliados</a> (<b>Link personalizado</b>) e cole aqui <b>um produto por linha</b>: o link,
+o preço que está vendo e, se o link não trouxer, o nome (até {MAX_LOTE} por vez). O robô confere cada link e monta as
+mensagens. Mamadeira, bico, chupeta e fórmula são barrados (NBCAL).</p>
+<p class="dica"><b>De/Por comprovado:</b> cada preço fica anotado. Quando você já tiver anotado o preço do mesmo produto
+em 3 dias diferentes (ao longo de 4 dias ou mais) e ele cair de verdade, a mensagem sai com "De R$ X por R$ Y". Para ir
+acompanhando produtos sem postar, use <b>Só anotar os preços</b>.</p>
+<form method="post" action="/lote" class="form-conferir">
+<textarea name="lote" rows="5" required maxlength="{TAM_LOTE}" placeholder="{e(exemplo)}"></textarea>
 <select name="tag">{opcoes}</select>
 <label class="dica" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="confirmo"
-value="nao-e-nbcal" style="width:auto;margin-top:3px"> <span>{e(TEXTO_CONFIRMACAO)}. Obrigatório.</span></label>
-<button class="atualizar"{trava}>Montar postagem</button></form>
-{aviso}{andando}{f'<ul class="res">{"".join(cartoes)}</ul>' if cartoes else ""}
+value="nao-e-nbcal" style="width:auto;margin-top:3px"> <span>{e(TEXTO_CONFIRMACAO_LOTE)}. Obrigatório para montar
+as mensagens.</span></label>
+<div class="botoes"><button class="atualizar" name="modo" value="postar"{trava}>Montar postagens</button>
+<button class="secundario" name="modo" value="anotar"{trava}>Só anotar os preços</button></div></form>
+{aviso}{andando}{todas}{f'<ul class="res">{"".join(cartoes)}</ul>' if cartoes else ""}
 </details>"""
 
 
@@ -601,6 +631,39 @@ class _Handler(BaseHTTPRequestHandler):
         self._cabecalhos_seguranca()
         self.end_headers()
 
+    def _lote(self):
+        """POST /lote: varios produtos (um por linha) viram `python -m robo lote --texto ...` (lista,
+        sem shell, um de cada vez). 'anotar' so guarda os precos; 'postar' monta as mensagens."""
+        campos = self._ler_formulario()
+        aviso = ""
+        if campos is None:
+            aviso = "Não consegui ler o formulário (grande demais ou chegou incompleto). Tente de novo."
+        else:
+            texto = campos.get("lote", "").replace("\r\n", "\n").replace("\r", "\n")
+            modo = campos.get("modo", "postar")
+            tag = campos.get("tag", "maternidade")
+            tag = tag if len(tag) <= 40 else "maternidade"
+            if len(texto) > TAM_LOTE:
+                aviso = f"Texto grande demais: cole até {MAX_LOTE} produtos por vez."
+            elif modo not in ("postar", "anotar"):
+                aviso = "Escolha Montar postagens ou Só anotar os preços."
+            elif not links_do_texto(texto, limite=1):
+                aviso = "Não achei nenhum link. Cole um produto por linha: o link e o preço (ex.: https://s.shopee.com.br/… 29,90)."
+            elif reservar("postagem"):
+                args = ["lote", "--texto", texto, "--tag", tag, "--modo", modo]
+                if campos.get("confirmo") == "nao-e-nbcal":  # caixa marcada pela pessoa
+                    args += ["--confirmo", "nao-e-nbcal"]
+                threading.Thread(target=_executar, args=("postagem", args), daemon=True).start()
+                time.sleep(0.3)
+            else:
+                aviso = "Já tem outra ação rodando; espere terminar e tente de novo."
+        with _trava:
+            _estado["aviso_postagem"] = aviso
+        self.send_response(303)
+        self.send_header("Location", "/?aba=postagem")
+        self._cabecalhos_seguranca()
+        self.end_headers()
+
     def do_POST(self):  # noqa: N802
         if not self._origem_confiavel(exigir_origem=True):
             # le o corpo pequeno antes de recusar: fechar com dados nao lidos vira conexao anulada no
@@ -614,8 +677,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._responder(b"proibido", "text/plain", 403)
         if self.path == "/conferir":
             return self._conferir()
-        if self.path == "/postagem":
+        if self.path == "/postagem":  # formulario de um produto (versao anterior da tela; segue valendo)
             return self._postagem()
+        if self.path == "/lote":
+            return self._lote()
         nome = self.path.rsplit("/", 1)[-1]
         if self.path.startswith("/executar/") and nome in COMANDOS:
             if reservar(nome):

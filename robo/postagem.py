@@ -11,17 +11,28 @@ O robo:
   4. monta a mensagem no formato de sempre, so com "Por R$ Y": o "De R$ X" so existe quando o
      historico do robo comprova a queda (decisao do dono, 17/10), e aqui nao ha historico.
 O preco e o que a pessoa digitou: a mensagem avisa que pode mudar, e a tela pede para conferir no app.
+
+Historico das anotacoes (23/11): cada preco digitado com link conferido fica anotado (banco, tabela
+propria). Quando as anotacoes DELA comprovam a queda - com as MESMAS regras do detector de desconto
+falso da rodada automatica (3 dias distintos ao longo de 4+ dias, referencia conservadora, gangorra e
+"subiu antes" de fora) - a mensagem ganha "De R$ X por R$ Y". Sem isso, so "Por R$ Y".
 """
 from __future__ import annotations
 
 import re
+import time
 
 from .curadoria import menciona_sem_contexto, raiz_de_alimentacao, verificar_atencao, verificar_bloqueio
-from .links import examinar_link, nivel_do_exame, texto_do_exame
+from .links import examinar_link, links_do_texto, nivel_do_exame, texto_do_exame
+from .precos import RegrasPreco, avaliar
 from .texto import nome_curto, reais
 
 VERSAO_POSTAGEM = 2  # 45a rodada: mensagens montadas antes da correcao do bloqueio NBCAL nao valem mais
-MAX_POSTAGENS = 20
+MAX_POSTAGENS = 40
+MAX_LOTE = 10  # produtos por vez no "Montar postagens"
+TAM_LOTE = 6000  # caracteres do texto colado
+# queda acima disso nao vira "De": e mais provavel um preco digitado errado do que uma promocao
+QUEDA_MAX_DE = 0.70
 _TAM_NOME_DIGITADO = 150
 _PRECO = re.compile(r"(?:R\$\s*)?([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:[,.]([0-9]{1,2}))?", re.ASCII)
 
@@ -30,11 +41,16 @@ def ler_preco(texto) -> float | None:
     """'29,90', 'R$ 29,90', '1.299,90', '29.90', '30' -> float. Qualquer outra coisa -> None.
     Faixa aceita: de R$ 0,50 a R$ 100.000,00."""
     t = str(texto or "").strip().replace(" ", " ")
+    if len(t) > 40:  # 62a rodada: 4.301 digitos derrubavam o int() (e o lote inteiro)
+        return None
     m = _PRECO.fullmatch(t)
     if not m:
         return None
     inteiro, centavos = m.group(1), m.group(2)  # '29.90': inteiro=29, centavos=90; '1.299': mil
-    valor = int(inteiro.replace(".", "")) + (int(centavos.ljust(2, "0")) / 100 if centavos else 0)
+    try:
+        valor = int(inteiro.replace(".", "")) + (int(centavos.ljust(2, "0")) / 100 if centavos else 0)
+    except ValueError:
+        return None
     return round(valor, 2) if 0.5 <= valor <= 100_000 else None
 
 
@@ -48,14 +64,55 @@ TAGS_COM_CONFIRMACAO = ("bebe", "maternidade", "casa", "feminino", "cozinha", "l
 CONFIRMACAO_EM_TODA_TAG = True
 TEXTO_CONFIRMACAO = ("Confirmo que o produto NÃO é mamadeira, bico, chupeta, protetor de mamilo, copo ou caneca "
                      "de transição/treinamento nem alimento ou leite infantil (NBCAL)")
+TEXTO_CONFIRMACAO_LOTE = ("Confirmo que NENHUM dos produtos colados é mamadeira, bico, chupeta, protetor de mamilo, "
+                          "copo ou caneca de transição/treinamento nem alimento ou leite infantil (NBCAL)")
+
+
+_SEM_DE = {
+    "preco_de_sempre": "Pelas suas anotações, este é o preço de sempre: a mensagem sai sem \"De\".",
+    "preco_recorrente": "Pelas suas anotações, já esteve neste preço (ou perto) no mês: a mensagem sai sem \"De\".",
+    "subiu_antes": "Pelas suas anotações, o preço subiu antes de baixar: a mensagem sai sem \"De\".",
+    "variacao_isca": "Pelas suas anotações, a queda não se confirma: a mensagem sai sem \"De\".",
+}
+
+
+def queda_do_de(preco: float, preco_de: float) -> float:
+    """A queda que a mensagem anuncia: calculada com os valores que aparecem nela (geracao e validacao)."""
+    return 1 - preco / preco_de
+
+
+def preco_de_anotado(preco: float, anotacoes: list, agora: float, cfg: dict) -> tuple[float | None, str]:
+    """(preco_de ou None, explicacao para a tela). `anotacoes` = [(ts, preco)] digitados ANTES,
+    para este produto. Usa o detector da rodada automatica (precos.avaliar) sem afrouxar nada."""
+    dias = len({time.localtime(ts)[:3] for ts, _ in anotacoes if ts < agora - 60})
+    if not dias:
+        return None, ("Primeiro preço anotado deste produto. O \"De\" só aparece depois de anotar o preço "
+                      "em pelo menos 3 dias diferentes, ao longo de 4 dias ou mais, e ele cair de verdade.")
+    regras = RegrasPreco.de_dict(cfg.get("regras_preco"))
+    v = avaliar(preco, [(ts, p, p) for ts, p in anotacoes], agora, regras, aceitar_sem_historico=True)
+    if v.confirmado and v.preco_normal and v.queda_real:
+        queda = queda_do_de(preco, v.preco_normal)  # 62a: o MESMO calculo da validacao, sem arredondar
+        if queda > QUEDA_MAX_DE:
+            return None, (f"Queda de {round(queda * 100)}% contra as suas anotações: grande demais. "
+                          "Confira o preço digitado; a mensagem sai sem \"De\".")
+        return v.preco_normal, (f"\"De\" comprovado pelas suas anotações em {dias} dias: "
+                                f"{round(queda * 100)}% abaixo do preço de referência.")
+    if v.status in _SEM_DE:
+        return None, _SEM_DE[v.status]
+    return None, (f"Preço anotado em {dias} dia(s) antes de hoje. O \"De\" só aparece com pelo menos 3 dias "
+                  "diferentes, ao longo de 4 dias ou mais, e uma queda de verdade.")
 
 
 def montar_postagem(link: str, preco_texto: str, cfg: dict, nome_digitado: str = "",
-                    tag: str = "maternidade", abrir=None, confirmado: bool = False) -> dict:
+                    tag: str = "maternidade", abrir=None, confirmado: bool = False,
+                    anotacoes=None, agora: float | None = None, exame: dict | None = None) -> dict:
     """Resultado SEMPRE com 'ok' e 'motivos'. So ha 'mensagem' quando ok=True. Nas tags de bebe e
     maternidade a pessoa tem de CONFIRMAR que o produto nao e NBCAL (52a rodada: nenhuma lista de
-    palavras cobre todos os titulos reais; as travas automaticas continuam valendo antes disso)."""
-    exame = examinar_link(link, abrir=abrir)
+    palavras cobre todos os titulos reais; as travas automaticas continuam valendo antes disso).
+    `anotacoes(item_id, agora) -> [(ts, preco)]` da os precos ja anotados deste produto que a anotacao
+    de `agora` nao vai substituir (None = sem historico)."""
+    exame = exame if exame is not None else examinar_link(link, abrir=abrir)
+    agora = time.time() if agora is None else agora
     preco = ler_preco(preco_texto)
     nome_digitado = " ".join(str(nome_digitado or "").split())  # INTEIRO: o bloqueio le tudo (44a rodada)
     tags = _tags_validas(cfg)
@@ -106,21 +163,130 @@ def montar_postagem(link: str, preco_texto: str, cfg: dict, nome_digitado: str =
                  "avisos": avisos, "motivos": motivos, "ok": not motivos}
     if motivos:
         return resultado
-    resultado["mensagem"], resultado["mensagem_feed"] = mensagens(emoji, nome, preco, link)
+    preco_de = None
+    if anotacoes is not None and item_valido(exame.get("item")):
+        preco_de, resultado["historico"] = preco_de_anotado(preco, list(anotacoes(exame["item"], agora) or []),
+                                                            agora, cfg)
+    if preco_de is not None:
+        resultado["preco_de"] = preco_de
+    resultado["mensagem"], resultado["mensagem_feed"] = mensagens(emoji, nome, preco, link, preco_de)
     return resultado
 
 
-def mensagens(emoji: str, nome: str, preco: float, link: str) -> tuple[str, str]:
+def linha_de_preco(preco: float, preco_de: float | None = None) -> str:
+    if preco_de is None:
+        return f"Por {reais(preco)}"
+    return f"De {reais(preco_de)} por {reais(preco)} (-{round(queda_do_de(preco, preco_de) * 100)}%)"
+
+
+def mensagens(emoji: str, nome: str, preco: float, link: str, preco_de: float | None = None) -> tuple[str, str]:
     """(mensagem com link, versao para o feed). A tela REMONTA com isto e so mostra o registro que
     bater (46a rodada: um JSON adulterado com 'ok' e mensagem qualquer nao vira 'Copiar mensagem')."""
-    corpo = ["#publi · link de afiliado", f"{emoji} {nome}", f"Por {reais(preco)}"]
+    corpo = ["#publi · link de afiliado", f"{emoji} {nome}", linha_de_preco(preco, preco_de)]
     return ("\n".join(corpo + [f"👉 {link}", "Preço pode mudar a qualquer momento."]),
             "\n".join(corpo + ["🔗 Link nos stories", "Preço pode mudar a qualquer momento."]))
+
+
+_SEPARADOR = re.compile(r"^[-–—|;:=>/]+$")
+_COMECA_POR_NUMERO = re.compile(r"[\W_]*\d")  # '299,90', '299,90,', '(299', '½'... (qualquer digito Unicode)
+ID_MAXIMO = 2 ** 63 - 1  # 64a rodada: o banco (SQLite) guarda inteiro de ate 64 bits
+
+
+def item_valido(item) -> bool:
+    """ID de produto que cabe no banco: inteiro (nao bool) entre 1 e 2^63-1."""
+    return isinstance(item, int) and not isinstance(item, bool) and 0 < item <= ID_MAXIMO
+_NUMERACAO = re.compile(r"^(?:[0-9]{1,2}[.)º°:-]?|[•*·▪►-])$")  # "1.", "2)", "•" antes do link
+
+
+def _limpar_linha(linha: str) -> str:
+    """62a rodada: so '\\n' separa produtos. Qualquer outro separador ou controle (tabulacao vertical,
+    U+2028, \\x1c...) vira ESPACO dentro da linha - nunca corta o nome ('Kit<VT>Mamadeira' segue
+    'Kit Mamadeira' e o bloqueio NBCAL ve tudo). Caracteres invisiveis de formato (largura zero)
+    somem, para 'Mama<ZWSP>deira' continuar 'Mamadeira'."""
+    import unicodedata
+    saida = []
+    for ch in linha:
+        cat = unicodedata.category(ch)
+        if cat == "Cf":
+            continue
+        saida.append(" " if cat in ("Cc", "Zl", "Zp", "Zs") or ch.isspace() else ch)
+    return "".join(saida)
+
+
+def ler_lote(texto: str) -> tuple[list[dict], int]:
+    """Texto colado no 'Montar postagens': um produto por linha, `LINK PRECO [NOME]` (o preco logo
+    DEPOIS do link; 'R$' opcional; tracos e barras entre eles sao ignorados; antes do link so cabe
+    uma numeracao como '1.' ou '•'). Devolve ([{"linha", "link", "preco", "nome", "erro"}],
+    linhas_ignoradas). Linha sem link e ignorada (titulo, texto solto); no maximo MAX_LOTE produtos,
+    e o mesmo link so uma vez."""
+    itens: list[dict] = []
+    ignoradas = 0
+    vistos: set = set()
+    linhas = str(texto or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for n, linha in enumerate(linhas, 1):
+        linha = _limpar_linha(linha)
+        palavras = linha.split()
+        if not palavras:
+            continue
+        pos = next((i for i, p in enumerate(palavras) if links_do_texto(p, limite=1)), None)
+        if pos is None:
+            ignoradas += 1
+            continue
+        if len(itens) >= MAX_LOTE:
+            ignoradas += 1
+            continue
+        link = links_do_texto(palavras[pos], limite=1)[0]
+        item = {"linha": n, "link": link, "preco": "", "nome": "", "erro": None}
+        itens.append(item)
+        if len(links_do_texto(linha, limite=2)) > 1:
+            item["erro"] = f"Linha {n}: tem mais de um link. Use uma linha para cada produto."
+            continue
+        if link in vistos:
+            item["erro"] = f"Linha {n}: link repetido."
+            continue
+        if not all(_NUMERACAO.fullmatch(p) for p in palavras[:pos]):  # 62a: nada antes do link vira preco
+            item["erro"] = (f"Linha {n}: comece a linha pelo link, depois o preço e o nome, por exemplo: "
+                            f"https://s.shopee.com.br/… 29,90 Almofada")
+            continue
+        resto = palavras[pos + 1:]
+        while resto and _SEPARADOR.fullmatch(resto[0]):
+            resto.pop(0)
+        if len(resto) >= 2 and resto[0].upper() == "R$":
+            resto = [resto[0] + resto[1]] + resto[2:]
+        if not resto or ler_preco(resto[0]) is None:
+            item["erro"] = (f"Linha {n}: escreva o preço logo depois do link, por exemplo: "
+                            f"https://s.shopee.com.br/… 29,90")
+            continue
+        # 63a-65a: 'R$ 1 299,90', 'R$ 1 . 299,90'... nunca vira R$ 1,00 - o RESTO da linha depois do preco
+        # (espacos e pontuacao incluidos, em quantas palavras for) nao pode comecar por numero
+        if _COMECA_POR_NUMERO.match(" ".join(resto[1:])):
+            item["erro"] = (f"Linha {n}: escreva o preço sem espaço, por exemplo 1.299,90 (e o nome não pode "
+                            "começar por número).")
+            continue
+        vistos.add(link)  # so a linha valida "ocupa" o link: corrigir na linha de baixo funciona
+        item["preco"] = resto[0]
+        nome = resto[1:]
+        while nome and _SEPARADOR.fullmatch(nome[0]):
+            nome.pop(0)
+        item["nome"] = " ".join(nome)
+    return itens, ignoradas
 
 
 PASTA_CHAVE = None  # testes trocam; o padrao e <raiz>/dados (fora do Git)
 _CAMPOS_ASSINADOS = ("versao", "link", "preco", "tag", "emoji", "nome", "nome_endereco", "nome_digitado",
                      "item", "afiliado", "mensagem", "mensagem_feed", "ok", "confirmado_nbcal")
+# Campos novos (23/11) entram na assinatura pela lista `assinados`, gravada no proprio registro e
+# assinada junto: os registros de antes (sem a lista) seguem valendo, e tirar a lista ou um campo dela
+# quebra a assinatura. `quando` e `ordem` assinados (62a rodada): so eles poem um registro na lista
+# do dia e na ordem dela - mudar a data no arquivo ou reordenar nao muda nada.
+CAMPOS_EXTRAS = ("preco_de", "quando", "ordem")
+
+
+def assinar(p: dict) -> dict:
+    """Assina o registro pronto (com os campos extras que ele tiver). Chamar DEPOIS de 'quando'/'ordem'."""
+    p["assinados"] = [k for k in CAMPOS_EXTRAS if k in p]
+    p["assinatura"] = assinatura(p)
+    return p
 
 
 def _chave() -> bytes:
@@ -148,7 +314,13 @@ def assinatura(p: dict) -> str:
     import hashlib
     import hmac
     import json
-    dados = json.dumps({k: p.get(k) for k in _CAMPOS_ASSINADOS}, ensure_ascii=False, sort_keys=True)
+    campos = {k: p.get(k) for k in _CAMPOS_ASSINADOS}
+    if "assinados" in p:
+        extras = p["assinados"]
+        campos["assinados"] = extras
+        for k in (extras if isinstance(extras, list) else []):
+            campos[str(k)] = p.get(str(k))
+    dados = json.dumps(campos, ensure_ascii=False, sort_keys=True, default=str)
     return hmac.new(_chave(), dados.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -181,6 +353,18 @@ def registro_confiavel(p: dict, cfg: dict) -> bool:
                 return False
             if n and p.get("tag") in ("bebe", "maternidade") and raiz_de_alimentacao(n, combinados):
                 return False
-        return (p.get("mensagem"), p.get("mensagem_feed")) == mensagens(str(p.get("emoji") or ""), nome, preco, link)
+        extras = p.get("assinados", [])
+        if not isinstance(extras, list) or any(k not in CAMPOS_EXTRAS for k in extras) or len(set(extras)) != len(extras):
+            return False
+        if any(k in p and k not in extras for k in CAMPOS_EXTRAS if k != "quando"):
+            return False  # campo novo fora da assinatura (o 'quando' dos registros antigos nunca foi assinado)
+        preco_de = p.get("preco_de")
+        if "preco_de" in p:  # "De" so com numero de verdade, acima do preco e dentro da queda aceita
+            if not isinstance(preco_de, (int, float)) or isinstance(preco_de, bool):
+                return False
+            if not (preco < preco_de <= 100_000) or queda_do_de(preco, preco_de) > QUEDA_MAX_DE:
+                return False
+        return (p.get("mensagem"), p.get("mensagem_feed")) == mensagens(str(p.get("emoji") or ""), nome, preco,
+                                                                         link, preco_de)
     except Exception:  # noqa: BLE001 - registro estranho nunca vira mensagem pronta
         return False

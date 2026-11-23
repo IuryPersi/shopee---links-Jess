@@ -41,20 +41,26 @@ mesma atualização. Se a Shopee parar de responder à conferência (3 vezes
 seguidas), o robô para de conferir naquela atualização e os links seguintes
 vão sem o selo; o log avisa quantos ficaram assim.
 
-## Montar postagem (sem a Open API)
+## Montar postagens (sem a Open API)
 
 Para postar enquanto a Open API não é liberada:
 
-1. Ache a promoção na Shopee (Ofertas Relâmpago, Mãe e Bebê, mais vendidos).
-2. Gere o link no [painel de afiliados](https://affiliate.shopee.com.br/) →
+1. Ache as promoções na Shopee (Ofertas Relâmpago, Mãe e Bebê, mais vendidos).
+2. Gere os links no [painel de afiliados](https://affiliate.shopee.com.br/) →
    **Link personalizado**.
-3. Na tela, em **Montar postagem**, cole o link e o **preço que está vendo**.
-   Se o endereço não trouxer o nome do produto, digite o nome também. Escolha a
-   tag (já vem em maternidade). Marque a caixa (obrigatória em toda tag)
-   confirmando que o produto não é mamadeira, bico, chupeta, protetor de mamilo,
-   copo/caneca de transição nem alimento ou leite infantil. Clique em **Montar
-   postagem**.
-4. O robô:
+3. Na tela, em **Montar postagens**, cole **um produto por linha** (até 10): o
+   link, o **preço que está vendo** e, se o endereço não trouxer o nome, o nome.
+
+   ```
+   https://s.shopee.com.br/AbC123 29,90
+   https://s.shopee.com.br/XyZ789 R$ 54,90 Almofada de Amamentação
+   ```
+
+   Escolha a tag (já vem em maternidade) e marque a caixa (obrigatória)
+   confirmando que nenhum dos produtos é mamadeira, bico, chupeta, protetor de
+   mamilo, copo/caneca de transição nem alimento ou leite infantil. Clique em
+   **Montar postagens**.
+4. Para cada linha, o robô:
    - confere o link (precisa dar ✓: endereço de produto com a marcação de
      afiliado da Shopee);
    - barra mamadeira, bico, chupeta, protetor de mamilo, copo de transição e
@@ -62,13 +68,27 @@ Para postar enquanto a Open API não é liberada:
      em qualquer tag, além de falsificação e proibidos. Nenhuma lista cobre todo
      título da Shopee: por isso a confirmação acima é obrigatória;
    - limpa o nome (sem números nem promessas do vendedor);
-   - monta a mensagem com **"Por R$ Y"**.
-5. **Copiar mensagem** (ou **Feed**) e poste. Confira o preço no app antes.
+   - anota o preço (veja abaixo) e monta a mensagem.
+5. **Copiar mensagem** (ou **Feed**) e poste. Com duas ou mais mensagens prontas
+   no dia, o botão **Copiar as N mensagens de hoje** copia todas de uma vez, na
+   ordem em que foram montadas. Confira o preço no app antes.
 
-O "De R$ X" não aparece aqui: ele só sai quando o histórico do robô comprova a
-queda, e isso depende da Open API.
+**De/Por comprovado pelas suas anotações:** cada preço digitado com o link
+conferido fica anotado para aquele produto. Quando o mesmo produto já tiver
+preço anotado em **3 dias diferentes, ao longo de 4 dias ou mais**, e o preço
+de hoje cair de verdade, a mensagem sai com **"De R$ X por R$ Y (-N%)"**. As
+regras são as mesmas do detector de desconto falso da rodada automática:
+gangorra, "subiu antes de baixar" e preço de sempre não viram "De". Queda acima
+de 70% também não, porque o mais provável é preço digitado errado. Para
+acompanhar um produto sem postar, cole e clique em **Só anotar os preços**. Errou
+o preço? Anote de novo em até 30 minutos: vale o mais novo.
+
+As anotações ficam numa tabela própria do banco local, separada das leituras da
+Open API.
 
 Pelo terminal:
+`py -3.12 -m robo lote --texto "https://s.shopee.com.br/… 29,90" [--modo postar|anotar] [--tag maternidade] [--confirmo nao-e-nbcal]`,
+ou um produto por vez:
 `py -3.12 -m robo postagem --link https://s.shopee.com.br/… --preco 29,90 [--nome …] [--tag maternidade]`.
 
 ## Conferir links gerados à mão
@@ -200,7 +220,7 @@ filtros e bloqueios.
 py -3.12 -m unittest discover -s tests
 ```
 
-Os 256 testes rodam sem internet. No computador de desenvolvimento, um gancho
+Os 299 testes rodam sem internet. No computador de desenvolvimento, um gancho
 `pre-commit` roda a suíte e barra commit com teste falhando. O histórico da auditoria externa
 (Codex), a validação real na Shopee e os riscos aceitos estão em
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).

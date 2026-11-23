@@ -7,6 +7,8 @@
                                 (para onde levam, produto, marcacao de afiliado); sem API, sem .env
     python -m robo postagem --link L --preco P [--nome N] [--tag T]   monta a mensagem de um
                                 produto achado a mao (link conferido + NBCAL); sem API, sem .env
+    python -m robo lote --texto "LINK PRECO [NOME]..." [--modo postar|anotar]   varios produtos
+                                de uma vez (ate 10, um por linha); 'anotar' so guarda o preco de hoje
 """
 from __future__ import annotations
 
@@ -227,34 +229,70 @@ def _argumentos(argv: list[str], nomes: tuple[str, ...]) -> dict | None:
     return vals
 
 
-def cmd_postagem(argv: list[str], abrir=None) -> int:
-    """python -m robo postagem --link L --preco P [--nome N] [--tag T]
-    Monta a mensagem de um produto achado a mao (sem API). Grava saida/postagens.json (as ultimas
-    20) para a tela 'Montar postagem'. Saida: 0 mensagem pronta | 1 nao montou (motivo na tela)."""
+def _gravar_postagens(novas: list[dict]):
+    """Poe `novas` (na ordem em que foram feitas) no topo de saida/postagens.json, que a tela le."""
     import json
-    from .postagem import MAX_POSTAGENS, VERSAO_POSTAGEM, assinatura, montar_postagem
-    args = _argumentos(argv, ("link", "preco", "nome", "tag", "confirmo"))
-    if not args or not args.get("link") or "preco" not in args:
-        print("Uso: python -m robo postagem --link https://s.shopee.com.br/... --preco 29,90 [--nome NOME] [--tag maternidade]")
-        return 1
-    r = montar_postagem(args["link"].strip(), args["preco"], ler_nicho(), nome_digitado=args.get("nome", ""),
-                        tag=args.get("tag", "maternidade"), abrir=abrir,
-                        confirmado=args.get("confirmo") == "nao-e-nbcal")
-    r["quando"] = datetime.now().isoformat(timespec="seconds")
-    if r["ok"]:
-        r["assinatura"] = assinatura(r)  # so a tela com a chave local aceita como pronta
+    from .postagem import MAX_POSTAGENS, VERSAO_POSTAGEM
     destino = PASTA_SAIDA / "postagens.json"
     try:
         antigas = json.loads(destino.read_text(encoding="utf-8"))
         lista = antigas.get("postagens", []) if antigas.get("versao") == VERSAO_POSTAGEM else []
     except (OSError, ValueError, AttributeError):
         lista = []
-    lista = [r] + [p for p in lista if isinstance(p, dict)][: MAX_POSTAGENS - 1]
+    lista = (list(reversed(novas)) + [p for p in lista if isinstance(p, dict)])[:MAX_POSTAGENS]
     PASTA_SAIDA.mkdir(parents=True, exist_ok=True)
     temporario = destino.with_suffix(".json.tmp")
     temporario.write_text(json.dumps({"versao": VERSAO_POSTAGEM, "postagens": lista}, ensure_ascii=False, indent=1),
                           encoding="utf-8")
     os.replace(temporario, destino)
+
+
+def _historico_anotado():
+    """(banco, funcao item_id -> [(ts, preco)] dos ultimos dias). O banco e o mesmo da rodada,
+    numa tabela propria (precos_anotados)."""
+    from .banco import JANELA_MESMA_LEITURA
+    from .precos import DIA, RegrasPreco
+    banco = Banco(PASTA_DADOS / "robo.db")
+    janela = RegrasPreco.de_dict(ler_nicho().get("regras_preco")).janela_dias
+
+    def anotacoes(item_id: int, agora: float) -> list:
+        # 63a rodada: so as anotacoes que a anotacao de AGORA nao vai substituir (as dos ultimos 30
+        # min viram esta) - o "De" nunca conta um dia que a propria operacao apaga
+        return banco.precos_anotados(item_id, desde=agora - janela * DIA, ate=agora - JANELA_MESMA_LEITURA)
+    return banco, anotacoes
+
+
+def _anotar(banco: Banco, r: dict, agora: float):
+    """Anota o preco digitado quando o link foi conferido (nivel OK, produto com ID), no MESMO
+    instante usado para calcular o "De"."""
+    from .postagem import item_valido
+    if r.get("afiliado") and item_valido(r.get("item")) and isinstance(r.get("preco"), (int, float)):
+        banco.anotar_preco(r["item"], r["preco"], ts=agora)
+
+
+def cmd_postagem(argv: list[str], abrir=None) -> int:
+    """python -m robo postagem --link L --preco P [--nome N] [--tag T]
+    Monta a mensagem de um produto achado a mao (sem API). Grava saida/postagens.json (as ultimas
+    40) para a tela 'Montar postagem'. Saida: 0 mensagem pronta | 1 nao montou (motivo na tela)."""
+    from .postagem import assinar, montar_postagem
+    args = _argumentos(argv, ("link", "preco", "nome", "tag", "confirmo"))
+    if not args or not args.get("link") or "preco" not in args:
+        print("Uso: python -m robo postagem --link https://s.shopee.com.br/... --preco 29,90 [--nome NOME] [--tag maternidade]")
+        return 1
+    banco, anotacoes = _historico_anotado()
+    try:
+        agora = time.time()  # o MESMO instante calcula o "De" e grava a anotacao (63a rodada)
+        r = montar_postagem(args["link"].strip(), args["preco"], ler_nicho(), nome_digitado=args.get("nome", ""),
+                            tag=args.get("tag", "maternidade"), abrir=abrir,
+                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes, agora=agora)
+        _anotar(banco, r, agora)
+    finally:
+        banco.fechar()
+    r["quando"] = datetime.now().isoformat(timespec="seconds")
+    r["ordem"] = time.time_ns()
+    if r["ok"]:
+        assinar(r)  # so a tela com a chave local aceita como pronta (data e ordem assinadas juntas)
+    _gravar_postagens([r])
     if r["ok"]:
         print("MENSAGEM PRONTA:\n" + r["mensagem"])
         for aviso in r["avisos"]:
@@ -264,6 +302,93 @@ def cmd_postagem(argv: list[str], abrir=None) -> int:
     for motivo in r["motivos"]:
         print(f"  - {motivo}")
     return 1
+
+
+def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
+    """python -m robo lote --texto "LINK PRECO [NOME]\\n..." [--tag T] [--modo postar|anotar] [--confirmo nao-e-nbcal]
+    Varios produtos de uma vez (ate 10, um por linha). 'postar' monta a mensagem de cada um (mesmas
+    regras do 'postagem'); 'anotar' so anota o preco de hoje (para o "De" comprovado de depois).
+    Saida: 0 ao menos um deu certo | 1 nenhum."""
+    from .links import examinar_link
+    from .postagem import MAX_LOTE, TAM_LOTE, assinar, ler_lote, montar_postagem
+    args =_argumentos(argv, ("texto", "tag", "modo", "confirmo"))
+    if not args or not args.get("texto") or args.get("modo", "postar") not in ("postar", "anotar") \
+            or len(args["texto"]) > TAM_LOTE:
+        print('Uso: python -m robo lote --texto "https://s.shopee.com.br/... 29,90" [--tag maternidade] '
+              f'[--modo postar|anotar]  (ate {MAX_LOTE} produtos, um por linha)')
+        return 1
+    itens, ignoradas = ler_lote(args["texto"])
+    if not itens:
+        print("NAO ACHEI NENHUM LINK: cole um produto por linha, o link e o preco (ex.: https://s.shopee.com.br/... 29,90).")
+        return 1
+    so_anotar = args.get("modo") == "anotar"
+    cfg = ler_nicho()
+    print(f"{'Anotando o preco de' if so_anotar else 'Montando'} {len(itens)} produto(s)...", flush=True)
+    resultados, seguidos, certos = [], 0, 0
+    banco, anotacoes = _historico_anotado()
+    try:
+        for i, item in enumerate(itens, 1):
+            quando = datetime.now().isoformat(timespec="seconds")
+            if item["erro"]:
+                r = {"ok": False, "motivos": [item["erro"]], "link": item["link"]}
+            else:
+                if seguidos >= 3:  # a Shopee parou de responder: nao insiste link a link
+                    exame = {"link": item["link"], "estado": "sem_resposta", "trilha": [], "redirecionou": False,
+                             "detalhe": "conferencia pausada: a Shopee parou de responder", "afiliado": None,
+                             "marca_escrita": False, "item": None, "loja": None, "nome": None, "destino": None}
+                else:
+                    exame = examinar_link(item["link"], abrir=abrir)
+                    seguidos = seguidos + 1 if exame["estado"] == "sem_resposta" else 0
+                    if i < len(itens):
+                        time.sleep(pausa)
+                agora = time.time()  # o MESMO instante calcula o "De" e grava a anotacao (63a rodada)
+                try:
+                    if so_anotar:
+                        r = _so_anotar(item, exame, cfg, anotacoes, banco, agora)
+                    else:
+                        r = montar_postagem(item["link"], item["preco"], cfg, nome_digitado=item["nome"],
+                                            tag=args.get("tag", "maternidade"), exame=exame, agora=agora,
+                                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes)
+                        _anotar(banco, r, agora)
+                except Exception as e:  # noqa: BLE001 - 64a: um produto estranho nunca derruba o lote
+                    r = {"ok": False, "link": item["link"],
+                         "motivos": [f"Linha {item['linha']}: não deu para processar este produto ({type(e).__name__})."]}
+            r["quando"], r["ordem"] = quando, time.time_ns()
+            if r.get("ok") is True:
+                assinar(r)
+            certos += bool(r.get("ok") or r.get("tipo") == "anotacao")
+            resultados.append(r)
+            icone = "OK" if r.get("ok") or r.get("tipo") == "anotacao" else "X "
+            print(f"[{i}] {icone} {item['link']}", flush=True)
+            for motivo in r.get("motivos") or []:
+                print(f"     - {motivo}", flush=True)
+    finally:
+        banco.fechar()
+    _gravar_postagens(resultados)
+    if ignoradas:
+        print(f"ATENCAO: {ignoradas} linha(s) sem link ou alem dos {MAX_LOTE} primeiros produtos ficaram de fora.")
+    print(f"Pronto: {certos} de {len(itens)} {'anotado(s)' if so_anotar else 'com mensagem pronta'}.")
+    return 0 if certos else 1
+
+
+def _so_anotar(item: dict, exame: dict, cfg: dict, anotacoes, banco: Banco, agora: float) -> dict:
+    """Modo 'anotar': nenhuma mensagem, so o preco de hoje no historico (link conferido, nivel OK)."""
+    from .links import nivel_do_exame, texto_do_exame
+    from .postagem import item_valido, ler_preco, preco_de_anotado
+    from .texto import nome_curto
+    preco = ler_preco(item["preco"])
+    if nivel_do_exame(exame) != "ok" or not item_valido(exame.get("item")):
+        return {"ok": False, "motivos": [f"Link: {texto_do_exame(exame)}"], "link": item["link"]}
+    if preco is None:
+        return {"ok": False, "motivos": ["Preço: digite o preço que está na Shopee, por exemplo 29,90."],
+                "link": item["link"]}
+    # so para a tela reconhecer o produto: o primeiro nome que sobrevive a limpeza (digitado, endereco)
+    nomes = [nome_curto(n[:300]) for n in (" ".join(item["nome"].split()), exame.get("nome_inteiro") or "") if n]
+    nome = next((n for n in nomes if n != "Produto"), "Produto")
+    _, historico = preco_de_anotado(preco, list(anotacoes(exame["item"], agora) or []), agora, cfg)
+    banco.anotar_preco(exame["item"], preco, ts=agora)
+    return {"tipo": "anotacao", "ok": False, "link": item["link"], "preco": preco, "item": exame["item"],
+            "nome": nome, "historico": historico, "motivos": []}
 
 
 def cmd_resumo() -> int:
@@ -291,6 +416,8 @@ def main(argv: list[str]) -> int:
         return cmd_conferir(argv[1:])
     if cmd == "postagem":
         return cmd_postagem(argv[1:])
+    if cmd == "lote":
+        return cmd_lote(argv[1:])
     comandos = {"rodar": cmd_rodar, "diagnostico": cmd_diagnostico, "demo": cmd_demo, "resumo": cmd_resumo}
     if cmd not in comandos:
         print(__doc__)

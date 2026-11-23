@@ -390,7 +390,8 @@ class TestComandoPostagem(unittest.TestCase):
     def rodar(self, argv):
         import robo.__main__ as M
         with tempfile.TemporaryDirectory() as tmp:
-            antes, M.PASTA_SAIDA = M.PASTA_SAIDA, Path(tmp)
+            # 23/11: o comando anota o preco no banco - nos testes, NUNCA no dados/ de verdade
+            antes, M.PASTA_SAIDA, dados_antes, M.PASTA_DADOS = M.PASTA_SAIDA, Path(tmp), M.PASTA_DADOS, Path(tmp)
             try:
                 saida = io.StringIO()
                 with redirect_stdout(saida):
@@ -398,7 +399,7 @@ class TestComandoPostagem(unittest.TestCase):
                 arq = Path(tmp) / "postagens.json"
                 dados = json.loads(arq.read_text(encoding="utf-8")) if arq.exists() else None
             finally:
-                M.PASTA_SAIDA = antes
+                M.PASTA_SAIDA, M.PASTA_DADOS = antes, dados_antes
         return codigo, saida.getvalue(), dados
 
     def test_grava_para_a_tela(self):

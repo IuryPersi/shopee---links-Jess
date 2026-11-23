@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS sugestoes (
     tag     TEXT,
     PRIMARY KEY (item_id, ts)
 );
+CREATE TABLE IF NOT EXISTS precos_anotados (
+    item_id INTEGER NOT NULL,
+    ts      REAL NOT NULL,
+    preco   REAL NOT NULL,
+    PRIMARY KEY (item_id, ts)
+);
 CREATE TABLE IF NOT EXISTS execucoes (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     inicio    REAL NOT NULL,
@@ -190,9 +196,29 @@ class Banco:
     def registrar_sugestao(self, item_id: int, ts: float, preco: float, tag: str):
         self.con.execute("INSERT OR REPLACE INTO sugestoes VALUES (?,?,?,?)", (item_id, ts, preco, tag))
 
+    def anotar_preco(self, item_id: int, preco: float, ts: float | None = None):
+        """Preco que a PESSOA digitou no 'Montar postagem' (sem API). Fica numa tabela propria: nunca
+        se mistura com as leituras da API. Duas anotacoes do mesmo produto a menos de 30 min viram
+        uma so, e vale a MAIS NOVA (corrigir um preco digitado errado e anotar de novo)."""
+        ts = time.time() if ts is None else ts
+        self.con.execute("DELETE FROM precos_anotados WHERE item_id=? AND ts>? AND ts<=?",
+                         (item_id, ts - JANELA_MESMA_LEITURA, ts + JANELA_MESMA_LEITURA))
+        self.con.execute("INSERT OR REPLACE INTO precos_anotados VALUES (?,?,?)", (item_id, ts, float(preco)))
+        self.con.commit()
+
+    def precos_anotados(self, item_id: int, desde: float, ate: float | None = None) -> list[tuple[float, float]]:
+        """[(ts, preco)] anotados a mao, em ordem cronologica."""
+        sql = "SELECT ts, preco FROM precos_anotados WHERE item_id=? AND ts>=?"
+        args: list = [item_id, desde]
+        if ate is not None:
+            sql += " AND ts<?"
+            args.append(ate)
+        return [(float(t), float(p)) for t, p in self.con.execute(sql + " ORDER BY ts", args)]
+
     def limpar_antigos(self, antes_de: float) -> int:
         cur = self.con.execute("DELETE FROM observacoes WHERE ts<?", (antes_de,))
         self.con.execute("DELETE FROM links WHERE ts<?", (antes_de,))
+        self.con.execute("DELETE FROM precos_anotados WHERE ts<?", (antes_de,))
         self.con.commit()
         return cur.rowcount
 
