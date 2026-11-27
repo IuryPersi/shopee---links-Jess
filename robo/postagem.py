@@ -103,14 +103,34 @@ def preco_de_anotado(preco: float, anotacoes: list, agora: float, cfg: dict) -> 
                   "diferentes, ao longo de 4 dias ou mais, e uma queda de verdade.")
 
 
+def bloqueio_do_nome(nome: str, cfg: dict, tag: str = "maternidade") -> str | None:
+    """O motivo de o nome NAO poder ser divulgado (NBCAL, falsificacao, proibidos), ou None. As mesmas
+    travas do manual desde a 52a rodada: bloqueios e combinados, mencao sem contexto (49a), raiz de
+    alimentacao infantil em toda tag (marcas e exclusivas) e, em bebe/maternidade, a raiz ampla."""
+    bloqueios = cfg.get("bloqueios") or {}
+    combinados = cfg.get("bloqueios_combinados")
+    bloqueio = (verificar_bloqueio(nome, bloqueios, combinados)
+                or menciona_sem_contexto(nome, combinados))  # 49a: trava rigida no manual
+    if not bloqueio:  # 51a/52a: trava por raiz no manual (marcas e exclusivas em toda tag)
+        raiz_achada = (raiz_de_alimentacao(nome, combinados, toda_tag=True)
+                       or (raiz_de_alimentacao(nome, combinados) if tag in ("bebe", "maternidade") else None))
+        if raiz_achada:
+            bloqueio = (f"item de alimentação infantil ('{raiz_achada}') não pode ser divulgado com "
+                        "desconto (NBCAL); escolha outro produto")
+    return bloqueio or None
+
+
 def montar_postagem(link: str, preco_texto: str, cfg: dict, nome_digitado: str = "",
                     tag: str = "maternidade", abrir=None, confirmado: bool = False,
-                    anotacoes=None, agora: float | None = None, exame: dict | None = None) -> dict:
+                    anotacoes=None, agora: float | None = None, exame: dict | None = None,
+                    id_afiliado: str | None = None) -> dict:
     """Resultado SEMPRE com 'ok' e 'motivos'. So ha 'mensagem' quando ok=True. Nas tags de bebe e
     maternidade a pessoa tem de CONFIRMAR que o produto nao e NBCAL (52a rodada: nenhuma lista de
     palavras cobre todos os titulos reais; as travas automaticas continuam valendo antes disso).
     `anotacoes(item_id, agora) -> [(ts, preco)]` da os precos ja anotados deste produto que a anotacao
-    de `agora` nao vai substituir (None = sem historico)."""
+    de `agora` nao vai substituir (None = sem historico). `id_afiliado` (so os digitos, de
+    dados/conta.json): quando existe, o link tem de ter a marcacao DESSA conta - link gerado por outra
+    pessoa daria a comissao a ela."""
     exame = exame if exame is not None else examinar_link(link, abrir=abrir)
     agora = time.time() if agora is None else agora
     preco = ler_preco(preco_texto)
@@ -123,6 +143,10 @@ def montar_postagem(link: str, preco_texto: str, cfg: dict, nome_digitado: str =
     link_ok = nivel_do_exame(exame) == "ok"
     if not link_ok:
         motivos.append(f"Link: {texto_do_exame(exame)}")
+    elif id_afiliado and exame.get("afiliado") != f"an_{id_afiliado}":
+        motivos.append(f"Link: a marcação de afiliado deste link é {exame.get('afiliado')}, não a sua "
+                       f"(an_{id_afiliado}): a comissão iria para outra conta. Gere o link na sua conta "
+                       "(painel de afiliados: Oferta de produto ou Link personalizado).")
     if preco is None:
         motivos.append("Preço: digite o preço que está na Shopee, por exemplo 29,90.")
     nome_endereco = exame.get("nome_inteiro") or exame.get("nome") or ""  # inteiro, nunca cortado
@@ -133,19 +157,9 @@ def montar_postagem(link: str, preco_texto: str, cfg: dict, nome_digitado: str =
     if len(nome_digitado) > _TAM_NOME_DIGITADO:  # recusa em vez de cortar: cortar esconderia o fim
         motivos.append(f"Nome: use no máximo {_TAM_NOME_DIGITADO} caracteres no nome digitado.")
 
-    bloqueios = cfg.get("bloqueios") or {}
-    combinados = cfg.get("bloqueios_combinados")
     for candidato in (nome_endereco, nome_digitado):  # os DOIS nomes passam pelo bloqueio
         if candidato:
-            bloqueio = (verificar_bloqueio(candidato, bloqueios, combinados)
-                        or menciona_sem_contexto(candidato, combinados))  # 49a: trava rigida no manual
-            if not bloqueio:  # 51a/52a: trava por raiz no manual (marcas e exclusivas em toda tag)
-                raiz_achada = (raiz_de_alimentacao(candidato, combinados, toda_tag=True)
-                               or (raiz_de_alimentacao(candidato, combinados)
-                                   if tag in ("bebe", "maternidade") else None))
-                if raiz_achada:
-                    bloqueio = (f"item de alimentação infantil ('{raiz_achada}') não pode ser divulgado com "
-                                "desconto (NBCAL); escolha outro produto")
+            bloqueio = bloqueio_do_nome(candidato, cfg, tag)
             if bloqueio:
                 motivos.append(f"Produto: {bloqueio}.")
                 break
@@ -308,6 +322,14 @@ def _chave() -> bytes:
     return chave
 
 
+def hmac_local(texto: str) -> str:
+    """HMAC-SHA256 com a mesma chave local (dados/postagem.chave). Quem usa poe um prefixo proprio no texto
+    (ex.: 'importacao:'), para uma assinatura nunca valer no lugar de outra."""
+    import hashlib
+    import hmac
+    return hmac.new(_chave(), texto.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def assinatura(p: dict) -> str:
     """HMAC dos campos que a tela mostra/copia (48a rodada: adulterar preco, link ou emoji e
     remontar as mensagens nao basta - sem a assinatura certa, o registro nao vira mensagem pronta)."""
@@ -324,13 +346,17 @@ def assinatura(p: dict) -> str:
     return hmac.new(_chave(), dados.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def registro_confiavel(p: dict, cfg: dict) -> bool:
+def registro_confiavel(p: dict, cfg: dict, id_afiliado: str | None = None) -> bool:
     """O registro salvo e um 'ok' de verdade: assinatura local certa, link seguro, ID de afiliado
-    valido, nome que passa nos bloqueios HOJE, preco na faixa e mensagens identicas as remontadas."""
+    valido, nome que passa nos bloqueios HOJE, preco na faixa e mensagens identicas as remontadas.
+    71a rodada: com a conta configurada (dados/conta.json), o afiliado do registro tem de ser ELA - uma
+    postagem montada antes de configurar, com link de outra conta, nao fica copiavel."""
     import hmac
     from .links import _ID_AFILIADO, endereco_seguro, pagina_de_erro
     try:
         if not isinstance(p.get("assinatura"), str) or not hmac.compare_digest(p["assinatura"], assinatura(p)):
+            return False
+        if id_afiliado and p.get("afiliado") != f"an_{id_afiliado}":
             return False
         preco, nome, link = p.get("preco"), str(p.get("nome") or ""), str(p.get("link") or "")
         if p.get("ok") is not True or not isinstance(preco, (int, float)) or isinstance(preco, bool):

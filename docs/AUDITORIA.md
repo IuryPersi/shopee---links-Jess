@@ -81,6 +81,43 @@ conferido); o robô aplica as regras rígidas do detector e recusa queda acima d
 mas não prova que ela digitou certo. Por isso a tela pede para conferir o preço no
 app. Nome de produto que comece por número logo depois do preço é recusado (lado seguro).
 
+## Modo manual usável: importar o arquivo da Shopee, conta dela e demonstração fora da tela (27/11/2026) — rodadas 67 a 75
+
+O dono perguntou se dava para rodar, como pegar os links, de quanto em quanto tempo e se as
+ofertas eram válidas. Achado na revisão: a tela abria por padrão a **demonstração**, com 11
+produtos inventados e botões "Copiar mensagem" de links falsos. Mudou:
+
+- **Modo manual** como tela padrão sem a API: guia "Como pegar os links e escolher bons
+  produtos" e Montar postagens. A demonstração só aparece quando pedida, com faixa de aviso e
+  **nada copiável** (tela, vitrine, mensagens, legendas e planilha da demo).
+- **Importar o arquivo da Shopee** (Oferta de produto → Obter link, `.csv`): colunas
+  reconhecidas em inglês/português ou o link curto pelo conteúdo; o mesmo padrão da busca
+  automática (vendas, nota, faixa de preço, comissão) com os dados do arquivo; NBCAL em todo o
+  texto da linha; aprovados (os mais vendidos primeiro) vão para a caixa, 10 por leva.
+- **Conta dela** (`dados/conta.json`, fora do Git): link com a marcação de outra conta é recusado,
+  inclusive postagens salvas antes de configurar.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 67 | **REPROVADO** (7): célula cortada antes do NBCAL; vitrine antiga da demo copiável; "0,5" em coluna (%) virava 50%; máximo ilegível ignorado; preço negativo aceito; aba antiga marcava a leva de outra; relatório malformado derrubava a tela | sem corte (linha gigante recusada); demo sem nada copiável em todas as saídas; unidade da coluna; gramática exata de preço; importação com `id` + leva; relatório normalizado |
+| 68 | **REPROVADO** (4): comissão 0 "ambígua"; faixa no máximo; descartar sem conferir a leva; inteiro gigante no JSON | zero é zero; máximo é um valor; descartar exige id + leva; `numero_seguro` |
+| 69 | **REPROVADO** (3): segunda coluna de nome/preço ignorada; "(%)" não reconhecido; "0.499k" virava 499 mil | todas as colunas de cada campo; "%" é unidade; vendas com multiplicador em decimal |
+| 70 | **REPROVADO** (3): texto junto do link escapava do NBCAL; duas colunas de link sem cabeçalho; relatório salvo limpava o nome antes do NBCAL | célula de link = só o link; todas as colunas candidatas; relatório **assinado** (HMAC local) + NBCAL de novo no nome inteiro |
+| 71 | **REPROVADO** (2): coluna de máximo sem coluna de preço; postagem antiga de outra conta copiável | máximo conferido sempre; conta conferida também nas postagens salvas |
+| 72 | **REPROVADO** (3): contexto NBCAL entre colunas; ID do arquivo não comparado ao produto do link; revalidação com nome cortado | NBCAL no conjunto da linha; `--esperados` (link → ID) recusa outro produto; textos inteiros guardados |
+| 73 | **REPROVADO** (1): aba antiga montava sem conferir o produto esperado | vínculo de importação que não confere recusa o lote |
+| 74 | **APROVADO COM RESSALVAS**, nenhum achado novo (ressalva: o auditor não tem Python) | — |
+| 75 | **APROVADO COM RESSALVAS** numa leitura nova e completa: "não identifiquei caminho concreto que viole as decisões do dono" | — |
+
+**Validação real (27/11/2026):** numa cópia isolada (sem os dados dela), um navegador real
+importou o arquivo pelo botão (UTF-8 e Windows-1252), mostrou o relatório, montou e conferiu os
+links na Shopee real (o link da loja dela foi recusado por não ser de produto, com a marcação
+an_ dela reconhecida). Celular: a tela cabe em 390 px.
+
+**Riscos aceitos:** as colunas do arquivo do Brasil não estão documentadas (só "Offer Link"); a
+leitura é tolerante e mostra o que entendeu, e o que faltar vira aviso. O primeiro arquivo real
+dela confirma os nomes. Produto com variações de preço fica de fora da importação (monta à mão).
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

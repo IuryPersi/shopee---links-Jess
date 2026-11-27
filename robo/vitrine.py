@@ -14,6 +14,9 @@ from .curadoria import Candidato, comissao_reais
 from .texto import AVISO_FIM, _nfkc, legenda, linha_preco, milhar, nome_curto, reais, sem_numeros, tem_alegacao
 
 COR_STATUS = {"menor_preco": "ok", "queda_real": "ok", "sem_historico": "neutro"}
+# 67a rodada: tudo o que a demonstracao grava diz que e ficticio, e nada dela e copiavel ou clicavel
+AVISO_DEMO = ("DEMONSTRAÇÃO: produtos, preços e links INVENTADOS, só para mostrar como a busca automática vai "
+              "ficar. Não poste nada daqui.")
 
 
 def url_segura(u: str) -> str:
@@ -38,7 +41,7 @@ def _cfg_leg(cfg: dict) -> dict:
     return {"cupom": leg.get("cupom_do_dia", ""), "hashtags": leg.get("hashtags")}
 
 
-def _card(c: Candidato, emoji: str, rotulo: str, quando: datetime, top: bool, cfg: dict) -> str:
+def _card(c: Candidato, emoji: str, rotulo: str, quando: datetime, top: bool, cfg: dict, demo: bool = False) -> str:
     o, v = c.oferta, c.veredito
     img = url_segura(o.imagem)
     link = url_segura(c.link)
@@ -80,6 +83,17 @@ def _card(c: Candidato, emoji: str, rotulo: str, quando: datetime, top: bool, cf
                 else '<span class="off neutro">a confirmar</span>')
     foto = (f'<img src="{_e(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">' if img
             else '<div class="semfoto">sem foto</div>')
+    if demo:
+        acoes = f'<p class="aviso">{_e(AVISO_DEMO)}</p>'
+    else:
+        acoes = f"""<div class="acoes">
+      <button type="button" data-copiar="{_e(leg)}">Copiar legenda</button>
+      <button type="button" data-copiar="{_e(link)}">Copiar link</button>
+      <button type="button" data-compartilhar="{_e(leg)}">Compartilhar</button>
+      <button type="button" data-copiar="{_e(leg_feed)}">Texto p/ feed</button>
+      {f'<a href="{_e(img)}" target="_blank" rel="noopener noreferrer">Foto</a>' if img else ''}
+      {f'<a href="{_e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a>' if link else ''}
+    </div>"""
     return f"""
 <article class="card" data-tag="{_e(c.tag)}" data-top="{1 if top else 0}">
   <div class="foto">{foto}{selo_off}<div class="selos">{''.join(selos)}</div></div>
@@ -93,14 +107,7 @@ def _card(c: Candidato, emoji: str, rotulo: str, quando: datetime, top: bool, cf
     <p class="extras">{_e(' · '.join(extras))}</p>
     <p class="lido">preço lido às {_e(quando.strftime('%H:%M de %d/%m'))}</p>
     {''.join(f'<p class="aviso">{_e(a)}</p>' for a in avisos)}
-    <div class="acoes">
-      <button type="button" data-copiar="{_e(leg)}">Copiar legenda</button>
-      <button type="button" data-copiar="{_e(link)}">Copiar link</button>
-      <button type="button" data-compartilhar="{_e(leg)}">Compartilhar</button>
-      <button type="button" data-copiar="{_e(leg_feed)}">Texto p/ feed</button>
-      {f'<a href="{_e(img)}" target="_blank" rel="noopener noreferrer">Foto</a>' if img else ''}
-      {f'<a href="{_e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a>' if link else ''}
-    </div>
+    {acoes}
   </div>
 </article>"""
 
@@ -146,6 +153,8 @@ h2{font-size:16px;margin:2px 0 4px;line-height:1.25}
 details{max-width:1200px;margin:0 auto 40px;padding:0 16px;color:var(--fraco)}
 details li{margin:2px 0}
 footer{max-width:1200px;margin:0 auto;padding:0 16px 40px;color:var(--fraco);font-size:13px}
+.faixa-demo{background:#3a0d07;border:2px solid var(--brasa);color:#ffd9cf;border-radius:12px;padding:12px 14px;
+margin:0 0 14px;font-weight:800}
 """
 
 JS = """
@@ -169,7 +178,7 @@ filtrar(document.querySelector('.chips button.ativo')?.dataset.tag||'');
 
 
 def gerar_html(escolhidos: dict[str, list[Candidato]], recusados: Counter, cfg: dict,
-               quando: datetime, resumo: dict, top: list[Candidato] | None = None) -> str:
+               quando: datetime, resumo: dict, top: list[Candidato] | None = None, demo: bool = False) -> str:
     tags_cfg = cfg["tags"]
     top = top or []
     ids_top = {id(c) for c in top}
@@ -179,8 +188,8 @@ def gerar_html(escolhidos: dict[str, list[Candidato]], recusados: Counter, cfg: 
         chips.append(f'<button type="button" class="ativo" data-tag="top">⭐ Top {len(top)} do dia</button>')
     ativo_todas = "" if top else ' class="ativo"'
     chips.append(f'<button type="button"{ativo_todas} data-tag="">Todas ({total})</button>')
-    cards = [_card(c, tags_cfg[c.tag].get("emoji", "🔥"), tags_cfg[c.tag].get("rotulo", c.tag), quando, True, cfg)
-             for c in top]
+    cards = [_card(c, tags_cfg[c.tag].get("emoji", "🔥"), tags_cfg[c.tag].get("rotulo", c.tag), quando, True, cfg,
+                   demo) for c in top]
     for tag in tags_cfg:
         lista = escolhidos.get(tag) or []
         if not lista:
@@ -188,16 +197,17 @@ def gerar_html(escolhidos: dict[str, list[Candidato]], recusados: Counter, cfg: 
         emoji = tags_cfg[tag].get("emoji", "🔥")
         rotulo = tags_cfg[tag].get("rotulo", tag)
         chips.append(f'<button type="button" data-tag="{_e(tag)}">{_e(emoji)} {_e(rotulo)} ({len(lista)})</button>')
-        cards.extend(_card(c, emoji, rotulo, quando, False, cfg) for c in lista if id(c) not in ids_top)
+        cards.extend(_card(c, emoji, rotulo, quando, False, cfg, demo) for c in lista if id(c) not in ids_top)
     motivos = "".join(f"<li>{_e(m)}: {n}</li>" for m, n in recusados.most_common(20))
     vazio = "" if cards else "<p class='sub' style='padding:0 16px'>Nenhuma oferta passou nos filtros nesta rodada.</p>"
     return f"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Achadinhos do dia</title><style>{CSS}</style></head>
+<title>{'DEMONSTRAÇÃO · ' if demo else ''}Achadinhos do dia</title><style>{CSS}</style></head>
 <body>
 <header>
+  {f'<p class="faixa-demo">{_e(AVISO_DEMO)}</p>' if demo else ''}
   <h1>Achadinhos <em>do dia</em></h1>
   <p class="sub">{_e(quando.strftime('%d/%m/%Y %H:%M'))} · {total} ofertas escolhidas de {_e(resumo.get('lidas', 0))} lidas ·
   histórico com {_e(resumo.get('produtos_no_banco', 0))} produtos</p>
@@ -244,7 +254,10 @@ def achados(escolhidos: dict[str, list[Candidato]], cfg: dict, top: list[Candida
 
 
 def salvar_saidas(pasta: Path, escolhidos: dict[str, list[Candidato]], recusados: Counter,
-                  cfg: dict, quando: datetime, resumo: dict, top: list[Candidato] | None = None) -> dict[str, Path]:
+                  cfg: dict, quando: datetime, resumo: dict, top: list[Candidato] | None = None,
+                  demo: bool = False) -> dict[str, Path]:
+    """Grava as saidas da rodada. `demo` (67a rodada): nada copiavel - sem mensagens, legendas, links nem
+    planilha de ofertas; cada arquivo diz que e demonstracao, e a vitrine mostra a faixa de aviso."""
     tags_cfg = cfg["tags"]
     pasta.mkdir(parents=True, exist_ok=True)
     arquivos = {
@@ -257,12 +270,25 @@ def salvar_saidas(pasta: Path, escolhidos: dict[str, list[Candidato]], recusados
         "mensagens": pasta / "mensagens.txt",
     }
     lista_achados = achados(escolhidos, cfg, top)
+    if demo:
+        for a in lista_achados:
+            a.update(mensagem="", mensagem_feed="", link="", demo=True)
     arquivos["achados"].write_text(json.dumps({"quando": quando.isoformat(timespec="minutes"),
-                                               "lidas": resumo.get("lidas", 0), "achados": lista_achados},
+                                               "lidas": resumo.get("lidas", 0), "demo": demo,
+                                               "achados": lista_achados},
                                               ensure_ascii=False, indent=1), encoding="utf-8")
-    arquivos["mensagens"].write_text(("\n\n" + "-" * 24 + "\n\n").join(a["mensagem"] for a in lista_achados) + "\n",
+    arquivos["mensagens"].write_text(AVISO_DEMO + "\n" if demo else
+                                     ("\n\n" + "-" * 24 + "\n\n").join(a["mensagem"] for a in lista_achados) + "\n",
                                      encoding="utf-8")
-    arquivos["vitrine"].write_text(gerar_html(escolhidos, recusados, cfg, quando, resumo, top), encoding="utf-8")
+    arquivos["vitrine"].write_text(gerar_html(escolhidos, recusados, cfg, quando, resumo, top, demo=demo),
+                                   encoding="utf-8")
+    if demo:
+        with arquivos["csv"].open("w", newline="", encoding="utf-8-sig") as f:
+            csv.writer(f, delimiter=";").writerows([["aviso"], [AVISO_DEMO]])
+        for chave in ("legendas", "legendas_feed"):
+            arquivos[chave].write_text(AVISO_DEMO + "\n", encoding="utf-8")
+        arquivos["json"].write_text(json.dumps([{"aviso": AVISO_DEMO}], ensure_ascii=False), encoding="utf-8")
+        return arquivos
 
     linhas = []
     for tag in tags_cfg:

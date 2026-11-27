@@ -1118,6 +1118,36 @@ class TestRodada(unittest.TestCase):
                 self.assertTrue((Path(tmp) / "ultima" / nome).exists(), nome)
         self.assertEqual(len(banco.historico(1, AGORA - 30 * DIA)), 4)  # leitura de hoje gravada
 
+    def test_demonstracao_nao_grava_nada_copiavel(self):  # 67a rodada (27/11)
+        import copy
+        from robo.vitrine import AVISO_DEMO
+        ofs = [oferta(item_id=1)]
+        banco = Banco(":memory:")
+        semear(banco, 1, (20, 80), (10, 80), (3, 82))
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as extra:
+            cfg = copy.deepcopy(CFG)
+            cfg["coleta"]["copiar_para"] = [extra]
+            res = rodar(FakeClienteRodada(ofs), banco, cfg, Path(tmp), agora=AGORA, log=quieto, demo=True)
+            self.assertEqual(res.total_escolhidos, 1)
+            ultima = Path(tmp) / "ultima"
+            pagina = (ultima / "vitrine.html").read_text(encoding="utf-8")
+            self.assertIn(AVISO_DEMO, pagina)
+            self.assertIn("DEMONSTRAÇÃO", pagina.split("</title>")[0])
+            self.assertNotIn('data-copiar="', pagina)  # nenhum botao de copiar (o script da pagina segue la)
+            self.assertNotIn('data-compartilhar="', pagina)
+            self.assertNotIn("s.shopee.com.br/sub-", pagina)  # nenhum link (falso) na pagina
+            for nome in ("mensagens.txt", "legendas.txt", "legendas_feed.txt", "ofertas.csv", "ofertas.json"):
+                texto = (ultima / nome).read_text(encoding="utf-8-sig")
+                self.assertIn("DEMONSTRAÇÃO", texto, nome)
+                self.assertNotIn("s.shopee.com.br", texto, nome)
+            dados = json.loads((ultima / "achados.json").read_text(encoding="utf-8"))
+            self.assertTrue(dados["demo"])
+            self.assertTrue(all(a["mensagem"] == "" and a["link"] == "" for a in dados["achados"]))
+            self.assertEqual(list(Path(extra).iterdir()), [])  # a demo nunca vai para as pastas extras
+            # a rodada de verdade continua igual
+            res = rodar(FakeClienteRodada(ofs), Banco(":memory:"), CFG, Path(tmp), agora=AGORA, log=quieto)
+            self.assertIn('data-copiar="', (ultima / "vitrine.html").read_text(encoding="utf-8"))
+
     def test_link_falha_usa_offerlink_e_avisa(self):  # [auditoria]
         banco = Banco(":memory:")
         with tempfile.TemporaryDirectory() as tmp:

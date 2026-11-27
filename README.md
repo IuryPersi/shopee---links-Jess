@@ -5,15 +5,77 @@ feminino, cozinha, limpeza), **desmascara desconto falso** e entrega cada produt
 com a mensagem pronta para colar: nome, **De R$ X por R$ Y**, nota, vendidos e o
 link de afiliado.
 
-## Uso do dia a dia
+Funciona de dois jeitos:
+
+- **Modo manual (o de hoje, sem a Open API):** ela escolhe os produtos no painel
+  de afiliados da Shopee, baixa o arquivo de links e o robô separa os bons,
+  confere cada link e monta as mensagens.
+- **Busca automática (quando a Shopee liberar a Open API da conta):** o robô
+  busca, filtra e monta tudo sozinho.
+
+## Uso do dia a dia (modo manual)
 
 1. Dois cliques em `PAINEL.bat`. O navegador abre sozinho em
-   **http://127.0.0.1:8031**, a tela **Achadinhos de hoje**, assim que o
-   painel estiver no ar. Uma janela preta fica aberta: **é o painel**. Deixe
-   essa janela aberta enquanto usa, porque fechá-la desliga o painel. Se clicar
-   de novo com ele aberto, só abre a tela, sem erro.
-2. Clique em **Atualizar achados** e espere uns minutos.
-3. Em cada card, **Copiar mensagem** e cole no WhatsApp, story ou Telegram.
+   **http://127.0.0.1:8031**, a tela **Achadinhos de hoje**. Uma janela preta
+   fica aberta: **é o painel**. Deixe essa janela aberta enquanto usa, porque
+   fechá-la desliga o painel.
+2. No computador, abra o [painel de afiliados](https://affiliate.shopee.com.br/),
+   vá em **Oferta → Oferta de produto**, escolha a categoria (ex.: Mãe e Bebê),
+   prefira os mais vendidos, **marque os produtos** e clique em **Obter link**.
+   A Shopee baixa um arquivo `.csv` com os links da conta.
+3. Na tela do robô, clique em **📄 Importar arquivo da Shopee** e escolha esse
+   arquivo. O robô separa os produtos dentro do padrão (veja abaixo) e põe na
+   caixa, os mais vendidos primeiro, 10 por leva.
+4. Revise a caixa, marque a confirmação de NBCAL e clique em **Montar
+   postagens**. Em cada resultado, **Copiar mensagem** e cole no WhatsApp,
+   story ou Telegram (ou **Copiar as N mensagens de hoje**). Confira o preço no
+   app antes de postar.
+
+Achou um produto avulso no app? Gere o link em **Oferta → Link personalizado**
+e cole na caixa com o preço: `https://s.shopee.com.br/… 29,90`.
+
+**De quanto em quanto tempo?** Sem a Open API nada chega sozinho: faça uma leva
+quando quiser (por exemplo, de manhã e à noite). Cada preço fica anotado, e o
+"De R$ X" aparece quando o mesmo produto cai de verdade.
+
+### O arquivo da Shopee (Importar)
+
+É o arquivo que a própria Shopee baixa em **Oferta de produto → Obter link**
+(Central de Ajuda: "Saiba Como Obter Link em Massa"). As colunas do arquivo do
+Brasil não estão documentadas (só a "Offer Link"), então o robô lê com
+tolerância e **mostra o que entendeu** ("Colunas que o robô leu no arquivo"):
+
+- reconhece link, nome, preço, vendas, comissão, nota, ID e loja pelos nomes
+  em inglês ou português; sem cabeçalho conhecido, acha a coluna de links
+  curtos da Shopee pelo conteúdo;
+- com os dados que o arquivo trouxer, aplica o mesmo padrão da busca
+  automática (`config/nicho.json`): **500+ vendidos, nota 4,8+, preço de R$ 12
+  a R$ 300, comissão 3%+**, e barra NBCAL pelo nome inteiro. O que faltar no
+  arquivo vira aviso ("confira no app"), nunca um valor inventado;
+- preço com faixa (produto com variações de preço) vai para "fora do padrão":
+  monte esse à mão, com o preço da opção que for divulgar;
+- a coluna de preço "original"/"de" é **ignorada de propósito**: o "De R$ X" só
+  vem do histórico do robô.
+
+Os produtos fora do padrão aparecem com o motivo ("Fora do padrão: por quê").
+
+### A conta dela
+
+Em `dados/conta.json` (fora do Git) fica o ID de afiliado da conta
+(`{"id_afiliado": "…"}`, o número depois de `an_` nos links). Com ele, link com
+a marcação de **outra** conta é recusado: a comissão iria para outra pessoa.
+
+### Demonstração
+
+Em **Mais opções** dá para ver a demonstração da busca automática. Ela usa
+produtos, preços e links **inventados**, aparece só quando pedida, com faixa de
+aviso, e não tem botão de copiar.
+
+## Busca automática (com a Open API)
+
+1. Quando a Shopee liberar a API (veja **Primeira vez**), clique em
+   **Atualizar achados** e espere uns minutos.
+2. Em cada card, **Copiar mensagem** e cole no WhatsApp, story ou Telegram.
    **Link** copia só o link; **Feed** copia a versão sem link, para o feed.
 
 A mensagem sai assim:
@@ -41,15 +103,15 @@ mesma atualização. Se a Shopee parar de responder à conferência (3 vezes
 seguidas), o robô para de conferir naquela atualização e os links seguintes
 vão sem o selo; o log avisa quantos ficaram assim.
 
-## Montar postagens (sem a Open API)
+## Montar postagens: detalhes
 
-Para postar enquanto a Open API não é liberada:
+A caixa recebe a leva do arquivo importado ou produtos colados à mão:
 
-1. Ache as promoções na Shopee (Ofertas Relâmpago, Mãe e Bebê, mais vendidos).
-2. Gere os links no [painel de afiliados](https://affiliate.shopee.com.br/) →
-   **Link personalizado**.
-3. Na tela, em **Montar postagens**, cole **um produto por linha** (até 10): o
-   link, o **preço que está vendo** e, se o endereço não trouxer o nome, o nome.
+1. Ache as promoções na Shopee (Oferta de produto, Ofertas Relâmpago, Mãe e Bebê).
+2. Importe o arquivo ou gere os links no
+   [painel de afiliados](https://affiliate.shopee.com.br/) → **Link personalizado**.
+3. Na tela, em **Montar postagens**, a caixa tem **um produto por linha** (até 10):
+   o link, o **preço que está vendo** e, se o endereço não trouxer o nome, o nome.
 
    ```
    https://s.shopee.com.br/AbC123 29,90
@@ -62,7 +124,7 @@ Para postar enquanto a Open API não é liberada:
    **Montar postagens**.
 4. Para cada linha, o robô:
    - confere o link (precisa dar ✓: endereço de produto com a marcação de
-     afiliado da Shopee);
+     afiliado da Shopee e, com `dados/conta.json`, da conta dela);
    - barra mamadeira, bico, chupeta, protetor de mamilo, copo de transição e
      fórmula (NBCAL), inclusive pelas marcas e palavras típicas desses produtos
      em qualquer tag, além de falsificação e proibidos. Nenhuma lista cobre todo
@@ -220,7 +282,7 @@ filtros e bloqueios.
 py -3.12 -m unittest discover -s tests
 ```
 
-Os 299 testes rodam sem internet. No computador de desenvolvimento, um gancho
+Os 351 testes rodam sem internet. No computador de desenvolvimento, um gancho
 `pre-commit` roda a suíte e barra commit com teste falhando. O histórico da auditoria externa
 (Codex), a validação real na Shopee e os riscos aceitos estão em
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).

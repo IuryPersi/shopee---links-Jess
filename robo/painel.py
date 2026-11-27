@@ -22,7 +22,9 @@ from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import RAIZ, ler_env, ler_nicho
+from .config import RAIZ, ler_conta, ler_env, ler_nicho
+from .importar import (VERSAO_IMPORTACAO, importar, ler_importacao, numero_seguro, salvar_importacao,
+                       texto_da_leva)
 from .postagem import (MAX_LOTE, MAX_POSTAGENS, TAM_LOTE, TEXTO_CONFIRMACAO_LOTE, VERSAO_POSTAGEM, linha_de_preco,
                        registro_confiavel)
 from .links import (ESTADOS_EXAME, ICONES, MAX_LINKS_COLADOS, VERSAO_CONFERENCIA, endereco_seguro, links_do_texto,
@@ -42,6 +44,8 @@ _estado = {"rodando": None, "inicio": None, "saida": "", "codigo": None, "ultimo
            "qtd_links": 0, "aviso_conferir": "", "aviso_postagem": ""}
 _trava = threading.Lock()
 LIMITE_CORPO = 64_000  # bytes do formulario do "Conferir links" (o campo aceita ate 12.000 caracteres)
+LIMITE_IMPORTACAO = 3_000_000  # bytes do formulario com o arquivo da Shopee (300 mil caracteres, codificados)
+LIMITE_DESCARTE = 8_000_000  # corpo grande demais ate este tamanho e lido e jogado fora antes de responder
 PRAZO_CORPO = 10.0  # segundos para o formulario chegar INTEIRO (40a rodada: envio lento prendia a linha)
 
 
@@ -149,6 +153,26 @@ code{background:#000;padding:1px 6px;border-radius:5px}
 .secundario{background:transparent;color:var(--texto);border:1px solid var(--linha);border-radius:999px;padding:12px 20px;
 font:inherit;font-weight:700;cursor:pointer}
 .secundario:disabled{opacity:.55;cursor:wait}
+.guia{background:var(--papel);border:1px solid var(--linha);border-radius:18px;padding:14px 16px;margin:16px 0 0}
+.guia summary{cursor:pointer;font-weight:900;font-size:17px}
+.passos{margin:10px 0 4px;padding-left:22px;display:flex;flex-direction:column;gap:8px}
+.passos a,.guia a{color:var(--texto)}
+.conta{color:var(--ok)}
+.modo{background:#14201a;border:1px solid #1d5a37;border-radius:14px;padding:12px 16px;margin:16px 0 0}
+.modo b{color:var(--ok)}
+.faixa-demo{background:#3a0d07;border:2px solid var(--brasa);color:#ffd9cf;border-radius:14px;padding:14px 16px;
+margin:16px 0 0;font-weight:800}
+.importar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 12px}
+.botao-arquivo{display:inline-flex;align-items:center;gap:8px;background:var(--texto);color:#140c0e;border-radius:999px;
+padding:12px 18px;font-weight:900;cursor:pointer}
+.botao-arquivo.desligado{opacity:.55;cursor:wait}
+.relatorio{background:var(--papel2);border:1px solid var(--linha);border-radius:12px;padding:12px 14px;margin:0 0 12px}
+.relatorio p{margin:0 0 6px}
+.relatorio ul{margin:6px 0 0 18px;padding:0;color:var(--fraco);font-size:13px}
+.relatorio details{margin-top:6px;color:var(--fraco);font-size:13px}
+.relatorio summary{cursor:pointer}
+.relatorio form{display:inline}
+.relatorio .secundario{padding:8px 14px;font-size:13px;margin:6px 6px 0 0}
 """
 
 JS = """
@@ -159,11 +183,61 @@ document.querySelectorAll('[data-copiar]').forEach(b=>b.addEventListener('click'
   await copiar(b.dataset.copiar);const antes=b.textContent;b.textContent='Copiado ✓';b.classList.add('feito');
   setTimeout(()=>{b.textContent=antes;b.classList.remove('feito')},1500)}));
 {const aba=new URLSearchParams(location.search).get('aba');
-  if(aba==='conferir'||aba==='postagem'){const c=document.getElementById(aba);if(c){c.open=true;c.scrollIntoView()}}}
+  if(aba==='conferir'||aba==='postagem'){const c=document.getElementById(aba);if(c){
+    for(let p=c;p;p=p.parentElement){if(p.tagName==='DETAILS')p.open=true}c.scrollIntoView()}}}
+{const arq=document.getElementById('arquivo-csv');if(arq){arq.addEventListener('change',()=>{
+  const f=arq.files&&arq.files[0];if(!f)return;
+  if(f.size>300000){alert('Arquivo grande demais: na Shopee, marque menos produtos de cada vez.');arq.value='';return}
+  const r=new FileReader();r.onload=()=>{let t;
+    try{t=new TextDecoder('utf-8',{fatal:true}).decode(r.result)}catch(e){t=new TextDecoder('windows-1252').decode(r.result)}
+    document.getElementById('csv-texto').value=t;
+    document.getElementById('csv-nome').value=f.name;document.getElementById('form-importar').submit()};
+  r.readAsArrayBuffer(f)})}}
 document.querySelectorAll('.chips button').forEach(ch=>ch.addEventListener('click',()=>{
   document.querySelectorAll('.chips button').forEach(x=>x.classList.remove('ativo'));ch.classList.add('ativo');
   const tag=ch.dataset.tag;document.querySelectorAll('.card').forEach(c=>{c.hidden=!!tag&&c.dataset.tag!==tag})}));
 """
+
+
+def _esperados_da_leva(id_importacao, leva) -> dict[str, int] | None:
+    """{link: ID do produto no arquivo} da leva que o formulario mostrava, lido sob a trava (com a
+    assinatura conferida por ler_importacao). None = o formulario diz que veio de um arquivo, mas esse
+    arquivo/leva nao e mais o atual (73a rodada: aba antiga) - quem chama recusa o lote."""
+    from .postagem import item_valido
+    with _trava:
+        imp = ler_importacao(SAIDA)
+    if not imp or imp.get("erro") or not imp.get("id"):
+        return None
+    if not (isinstance(id_importacao, str) and id_importacao == imp["id"] and leva == str(imp["inicio"])):
+        return None
+    esperados = {}
+    for a in imp["aprovados"][imp["inicio"]:imp["inicio"] + MAX_LOTE]:
+        link, item = a.get("link"), a.get("item")
+        if isinstance(link, str) and item_valido(item):
+            esperados[link] = item
+    return esperados
+
+
+def _marcar_importacao(id_importacao, leva, enviado: bool = False, proxima: bool = False):
+    """Leva do arquivo da Shopee: 'enviado' = saiu da caixa para montar; 'proxima' = os 10 seguintes.
+    67a rodada: so mexe se o formulario for DESSA importacao e DESSA leva (id + inicio que a tela mandou):
+    uma aba antiga nunca marca nem avanca o arquivo que outra aba importou depois."""
+    with _trava:
+        imp = ler_importacao(SAIDA)
+        if not imp or imp.get("erro") or not imp.get("id"):
+            return
+        inicio = imp["inicio"]
+        if not (isinstance(id_importacao, str) and id_importacao == imp["id"] and leva == str(inicio)):
+            return
+        if proxima:
+            if inicio + MAX_LOTE >= len(imp["aprovados"]):
+                return
+            imp["inicio"], imp["enviado"] = inicio + MAX_LOTE, False
+        elif enviado:
+            if imp.get("enviado") is True:
+                return
+            imp["enviado"] = True
+        salvar_importacao(SAIDA, imp)
 
 
 _INICIOS_MOTIVO = ("PAROU", "FALHOU", "Faltam credenciais", "RESULTADO", "NAO RODEI", "ATENCAO")
@@ -219,6 +293,86 @@ def _ler_postagens() -> list[dict]:
     return [p for p in (dados.get("postagens") or []) if isinstance(p, dict)][:MAX_POSTAGENS]
 
 
+_ROTULOS_COLUNA = {"link": "link", "preco": "preço", "preco_max": "preço máximo", "nome": "nome", "vendas": "vendas",
+                   "nota": "nota", "comissao": "comissão", "item": "ID", "loja": "loja"}
+
+
+def _num(valor) -> bool:
+    """Numero que a tela formata sem quebrar (o JSON aceita NaN, Infinity e inteiro de 400 digitos)."""
+    return numero_seguro(valor)
+
+
+def _relatorio_importacao(imp: dict | None, trava: str) -> tuple[str, str, str]:
+    """(quadro do ultimo arquivo importado, texto da leva para a caixa, campos ocultos que ligam o
+    formulario a ESTA importacao e leva). Tudo o que vem do arquivo salvo e escapado; as linhas da
+    caixa sao refeitas e conferidas por texto_da_leva."""
+    e = html.escape
+    if not imp:
+        return "", "", ""
+    quando = ""
+    try:
+        quando = datetime.fromisoformat(str(imp.get("quando"))).strftime("%d/%m às %H:%M")
+    except ValueError:
+        pass
+    arquivo = e(" ".join(str(imp.get("arquivo") or "arquivo da Shopee").split())[:80])
+    ocultos = (f'<input type="hidden" name="importacao" value="{e(imp["id"])}">'
+               f'<input type="hidden" name="leva" value="{int(imp["inicio"])}">')
+    descartar = (f'<form method="post" action="/importar/limpar">{ocultos}<button class="secundario"{trava}>'
+                 'Descartar arquivo</button></form>')
+    if imp.get("erro"):
+        return (f'<div class="relatorio"><p><b>📄 {arquivo}</b> · {e(quando)}</p>'
+                f'<p class="aviso-card">{e(str(imp["erro"]))}</p>{descartar}</div>'), "", ""
+    aprovados = imp["aprovados"]
+    recusados = imp["recusados"]
+    inicio = max(0, min(imp["inicio"], max(0, len(aprovados) - 1)))
+    enviado = imp["enviado"]
+    leva = aprovados[inicio:inicio + MAX_LOTE]
+    try:
+        cfg = ler_nicho()
+    except Exception:  # noqa: BLE001 - sem as regras nao da para conferir o NBCAL: nada vai para a caixa
+        cfg = None
+    texto = "" if enviado or cfg is None else texto_da_leva(aprovados, inicio, cfg)
+    lidos = imp.get("lidos") if _num(imp.get("lidos")) else len(aprovados) + len(recusados)
+    colunas = (imp.get("colunas") or {}) if isinstance(imp.get("colunas"), dict) else {}
+    achadas = ", ".join(f'{_ROTULOS_COLUNA[c]} = "{e(str(v)[:40])}"' for c, v in colunas.items() if c in _ROTULOS_COLUNA)
+    avisos = "".join(f"<li>{e(str(a)[:300])}</li>" for a in (imp.get("avisos") or [])[:10])
+    if not aprovados:
+        situacao = "Nenhum produto do arquivo ficou dentro do padrão (veja os motivos abaixo)."
+    elif enviado:
+        situacao = (f"A leva {inicio + 1} a {inicio + len(leva)} já foi enviada para montar. As mensagens aparecem "
+                    "na lista abaixo.")
+    else:
+        situacao = (f"Na caixa abaixo: {inicio + 1} a {inicio + len(leva)} de {len(aprovados)}, os mais vendidos "
+                    "primeiro. Revise, marque a confirmação e clique em <b>Montar postagens</b>.")
+    proxima = ""
+    if inicio + MAX_LOTE < len(aprovados):
+        proxima = (f'<form method="post" action="/importar/proxima">{ocultos}<button class="secundario"{trava}>'
+                   f'Próxima leva ({len(aprovados) - inicio - MAX_LOTE} restantes)</button></form>')
+
+    def detalhe(a: dict) -> str:
+        partes = [reais(a["preco"]) if _num(a.get("preco")) else "preço: confira"]
+        if _num(a.get("vendas")):
+            partes.append(f"{milhar(int(a['vendas']))} vendidos")
+        if _num(a.get("nota")):
+            partes.append(f"⭐ {str(round(a['nota'], 1)).replace('.', ',')}")
+        if _num(a.get("comissao")):
+            partes.append(f"comissão {str(round(a['comissao'] * 100, 1)).replace('.', ',')}%")
+        if a.get("loja"):
+            partes.append(str(a["loja"])[:60])
+        nome = str(a.get("nome_original") or a.get("nome") or "")[:120]
+        return f"<li><b>{e(nome)}</b> · {e(' · '.join(partes))}</li>"
+    lista_ok = "".join(detalhe(a) for a in aprovados[:200])
+    lista_fora = "".join(f'<li><b>{e(str(r.get("nome", ""))[:90])}</b>: {e(str(r.get("motivo", ""))[:200])}</li>'
+                         for r in recusados[:200])
+    return (f"""<div class="relatorio"><p><b>📄 {arquivo}</b> · {e(quando)} · {int(lidos)} produto(s) lido(s) ·
+<b class="conta">{len(aprovados)} dentro do padrão</b> · {len(recusados)} fora</p>
+<p>{situacao}</p>{f'<ul>{avisos}</ul>' if avisos else ''}
+{f'<details><summary>Dentro do padrão ({len(aprovados)})</summary><ul>{lista_ok}</ul></details>' if lista_ok else ''}
+{f'<details><summary>Fora do padrão ({len(recusados)}): por quê</summary><ul>{lista_fora}</ul></details>' if lista_fora else ''}
+<details><summary>Colunas que o robô leu no arquivo</summary><p>{achadas or "nenhuma"}</p></details>
+{proxima}{descartar}</div>"""), texto, (ocultos if texto else "")
+
+
 def _secao_postagem(est: dict) -> str:
     """Caixa "Montar postagem": link gerado a mao + preco -> mensagem pronta, so com o link
     conferido (nivel OK) e o produto fora dos bloqueios. Tudo o que vem do arquivo e escapado."""
@@ -239,10 +393,15 @@ def _secao_postagem(est: dict) -> str:
         cfg = {}
     hoje = datetime.now().date()
     de_hoje: list[tuple[int, str]] = []
+    conta = ler_conta()
     for p in _ler_postagens():
-        if p.get("ok") is True and not registro_confiavel(p, cfg):  # 46a: so o que confere de novo
-            p = {**p, "ok": False, "tipo": None, "motivos": ["Registro não confere (arquivo alterado ou regra nova): "
-                                               "monte esta postagem de novo."]}
+        if p.get("ok") is True and not registro_confiavel(p, cfg, conta):  # 46a: so o que confere de novo
+            if conta and registro_confiavel(p, cfg) and p.get("afiliado") != f"an_{conta}":
+                motivo = (f"Este link é de outra conta de afiliado ({p.get('afiliado')}), não da sua (an_{conta}): "
+                          "gere o link na sua conta e monte de novo.")
+            else:
+                motivo = "Registro não confere (arquivo alterado ou regra nova): monte esta postagem de novo."
+            p = {**p, "ok": False, "tipo": None, "motivos": [motivo]}
         quando, dia = "", None
         try:
             momento = datetime.fromisoformat(str(p.get("quando")))
@@ -250,8 +409,7 @@ def _secao_postagem(est: dict) -> str:
         except ValueError:
             pass
         historico = f'<p class="hist">{e(str(p["historico"]))}</p>' if isinstance(p.get("historico"), str) else ""
-        preco_txt = e(reais(p["preco"])) if isinstance(p.get("preco"), (int, float)) and not isinstance(
-            p.get("preco"), bool) else ""
+        preco_txt = e(reais(p["preco"])) if _num(p.get("preco")) else ""  # 68a: numero gigante nao quebra
         if p.get("tipo") == "anotacao" and p.get("ok") is not True:  # so anotou o preco: sem mensagem
             cartoes.append(f"""<li class="r-aviso"><span class="ic">📝</span><div class="txt">
 <p><b>{e(str(p.get("nome", "")))}</b> · {preco_txt} · preço anotado</p>
@@ -284,16 +442,19 @@ def _secao_postagem(est: dict) -> str:
     todas = (f'<p><button type="button" class="atualizar" data-copiar="{e((chr(10) * 2).join(m for _, m in sorted(de_hoje)))}">'
              f'Copiar as {len(de_hoje)} mensagens de hoje</button></p>' if len(de_hoje) > 1 else "")
     exemplo = "https://s.shopee.com.br/AbC123 29,90\nhttps://s.shopee.com.br/XyZ789 R$ 54,90 Almofada de Amamentação"
+    relatorio, preenchido, ocultos = _relatorio_importacao(ler_importacao(SAIDA), trava)
     return f"""<details class="conferir" id="postagem" open><summary>Montar postagens</summary>
-<p class="dica">Achou promoções na Shopee? Gere os links no <a href="https://affiliate.shopee.com.br/" target="_blank"
-rel="noopener noreferrer">painel de afiliados</a> (<b>Link personalizado</b>) e cole aqui <b>um produto por linha</b>: o link,
-o preço que está vendo e, se o link não trouxer, o nome (até {MAX_LOTE} por vez). O robô confere cada link e monta as
-mensagens. Mamadeira, bico, chupeta e fórmula são barrados (NBCAL).</p>
-<p class="dica"><b>De/Por comprovado:</b> cada preço fica anotado. Quando você já tiver anotado o preço do mesmo produto
-em 3 dias diferentes (ao longo de 4 dias ou mais) e ele cair de verdade, a mensagem sai com "De R$ X por R$ Y". Para ir
-acompanhando produtos sem postar, use <b>Só anotar os preços</b>.</p>
+<form method="post" action="/importar" id="form-importar" class="importar">
+<textarea name="csv" id="csv-texto" hidden></textarea><input type="hidden" name="arquivo" id="csv-nome">
+<label class="botao-arquivo{' desligado' if rodando else ''}"><input type="file" id="arquivo-csv" accept=".csv,text/csv"
+style="display:none"{trava}>📄 Importar arquivo da Shopee</label>
+<span class="dica">o arquivo .csv que a Shopee baixa em <b>Oferta de produto → Obter link</b></span></form>
+{relatorio}
+<p class="dica">Ou cole aqui <b>um produto por linha</b>: o link, o preço que está vendo e, se o link não trouxer, o nome
+(até {MAX_LOTE} por vez). O robô confere cada link na Shopee e monta as mensagens. Mamadeira, bico, chupeta e fórmula são
+barrados (NBCAL). Para só acompanhar o preço de um produto, sem postar, use <b>Só anotar os preços</b>.</p>
 <form method="post" action="/lote" class="form-conferir">
-<textarea name="lote" rows="5" required maxlength="{TAM_LOTE}" placeholder="{e(exemplo)}"></textarea>
+<textarea name="lote" rows="6" required maxlength="{TAM_LOTE}" placeholder="{e(exemplo)}">{e(preenchido)}</textarea>{ocultos}
 <select name="tag">{opcoes}</select>
 <label class="dica" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="confirmo"
 value="nao-e-nbcal" style="width:auto;margin-top:3px"> <span>{e(TEXTO_CONFIRMACAO_LOTE)}. Obrigatório para montar
@@ -337,7 +498,8 @@ def _secao_conferir(est: dict) -> str:
     andando = (f'<div class="rodando">Conferindo {est["qtd_links"]} link(s) na Shopee… '
                f'{int(time.time() - est["inicio"])}s</div>') if rodando == "conferir" else ""
     trava = " disabled" if rodando else ""
-    aberto = " open" if (linhas or aviso or andando or not ler_env().get("SHOPEE_APP_ID")) else ""
+    # 27/11: o "Montar postagens" ja confere cada link; esta caixa so abre quando tem algo para mostrar
+    aberto = " open" if (aviso or andando) else ""
     return f"""<details class="conferir" id="conferir"{aberto}><summary>Conferir links{e(quando)}</summary>
 <p class="dica">Gere os links no <a href="https://affiliate.shopee.com.br/" target="_blank" rel="noopener noreferrer">painel
 de afiliados</a> (<b>Link personalizado</b>) e cole aqui, um por linha (até {MAX_LINKS_COLADOS}). O robô abre cada um na
@@ -350,7 +512,9 @@ Se o produto existe e está à venda, só abrindo para ver.</p>
 </details>"""
 
 
-def _card(a: dict) -> str:
+def _card(a: dict, demo: bool = False) -> str:
+    """Cartao de um achado. Na demonstracao (27/11): sem copiar, sem link e com o aviso de ficticio -
+    antes, a tela abria com 11 produtos inventados e botoes 'Copiar mensagem' de links falsos."""
     e = html.escape
     foto = (f'<img src="{e(a["imagem"])}" alt="" loading="lazy" referrerpolicy="no-referrer">' if a.get("imagem")
             else f'<div class="semfoto">{e(a.get("emoji", "🛍️"))}</div>')
@@ -373,6 +537,13 @@ def _card(a: dict) -> str:
     if a.get("vendas"):
         prova.append(f'{e(milhar(a["vendas"]))} vendidos')
     link = a.get("link") or ""
+    if demo:
+        acoes = '<p class="aviso-card">Demonstração: produto, preço e link fictícios. Não poste.</p>'
+    else:
+        acoes = f"""<button type="button" class="copiar" data-copiar="{e(a['mensagem'])}">Copiar mensagem</button>
+<div class="mini"><button type="button" data-copiar="{e(link)}">Link</button>
+<button type="button" data-copiar="{e(a['mensagem_feed'])}">Feed</button>
+<a href="{e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a></div>"""
     return f"""<article class="card" data-tag="{e(a['tag'])}">
 <div class="foto">{foto}{pct}{selo}</div>
 <div class="corpo">
@@ -380,54 +551,124 @@ def _card(a: dict) -> str:
 {de}<p class="por">{a_partir}{e(reais(a['preco_por']))}</p>
 <p class="prova">{' · '.join(prova)}</p>
 {aviso}
-<button type="button" class="copiar" data-copiar="{e(a['mensagem'])}">Copiar mensagem</button>
-<div class="mini"><button type="button" data-copiar="{e(link)}">Link</button>
-<button type="button" data-copiar="{e(a['mensagem_feed'])}">Feed</button>
-<a href="{e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a></div>
+{acoes}
 </div></article>"""
 
 
+def _secao_guia(aberto: bool) -> str:
+    """Como pegar os links e o que e um produto bom (respostas do dono em 27/11: "como pego os links?",
+    "vem quanto em quanto tempo?", "sao ofertas validas?"). Os numeros vem do config/nicho.json."""
+    e = html.escape
+    try:
+        f = ler_nicho().get("filtros") or {}
+    except Exception:  # noqa: BLE001 - config estragada nao derruba a tela
+        f = {}
+    vendas = milhar(int(f.get("vendas_minimas", 500)))
+    nota = str(f.get("nota_minima", 4.8)).replace(".", ",")
+    faixa = f'{reais(float(f.get("preco_minimo", 12)))} a {reais(float(f.get("preco_maximo", 300)))}'
+    comissao = str(round(float(f.get("comissao_minima", 0.03)) * 100, 1)).replace(".0", "").replace(".", ",")
+    conta = ler_conta()
+    conta_txt = (f'<p class="dica conta">✓ Só entram links com a <b>sua</b> marcação de afiliado (an_{e(conta)}): link '
+                 'gerado por outra pessoa daria a comissão a ela.</p>' if conta else
+                 '<p class="dica">Para o robô recusar links de outras contas, ponha o seu ID de afiliado em '
+                 '<code>dados\\conta.json</code>.</p>')
+    return f"""<details class="guia" id="guia"{' open' if aberto else ''}><summary>Como pegar os links e escolher
+bons produtos</summary>
+<ol class="passos">
+<li><b>No computador</b>, abra o <a href="https://affiliate.shopee.com.br/" target="_blank" rel="noopener noreferrer">painel
+de afiliados</a> e vá em <b>Oferta → Oferta de produto</b>. Escolha a categoria (ex.: Mãe e Bebê) e prefira os mais
+vendidos.</li>
+<li><b>Marque os produtos</b> e clique em <b>Obter link</b>. A Shopee baixa um arquivo <b>.csv</b> com os seus links.</li>
+<li>Aqui, clique em <b>📄 Importar arquivo da Shopee</b> e escolha esse arquivo. O robô separa os produtos dentro do
+padrão e põe na caixa, os mais vendidos primeiro.</li>
+<li>Revise a caixa, marque a confirmação e clique em <b>Montar postagens</b>. O robô confere cada link na Shopee e monta as
+mensagens: é só <b>Copiar</b> e postar (confira o preço no app antes).</li>
+</ol>
+<p class="dica"><b>Achou um produto no app?</b> Copie o link dele, gere o seu link em <b>Oferta → Link personalizado</b> e
+cole na caixa com o preço que está vendo: <code>https://s.shopee.com.br/… 29,90</code>.</p>
+<p class="dica"><b>Produto bom</b> (o mesmo padrão da busca automática): {e(vendas)} ou mais vendidos, nota {e(nota)} ou mais,
+preço de {e(faixa)} e comissão de {e(comissao)}% ou mais. Mamadeira, bico, chupeta, protetor de mamilo, copo de transição e
+fórmula, nunca (NBCAL). Quando o arquivo da Shopee traz esses dados, o robô confere sozinho; quando não traz, ele avisa
+e você confere no app.</p>
+<p class="dica"><b>De quanto em quanto tempo?</b> Sem a API da Shopee, nada chega sozinho: faça uma leva quando quiser
+(por exemplo, de manhã e à noite). Cada preço fica anotado; quando um produto cai de verdade (anotado em 3 dias
+diferentes, ao longo de 4 dias ou mais), a mensagem sai com "De R$ X por R$ Y". O "de" que a loja mostra nunca é usado.</p>
+{conta_txt}
+</details>"""
+
+
+def _quadro_api() -> str:
+    return """<div class="aviso"><b>Busca automática (quando a Shopee liberar a API):</b><ol>
+<li>No computador, abra <a href="https://affiliate.shopee.com.br/open_api" target="_blank" rel="noopener noreferrer"
+style="color:var(--texto)">affiliate.shopee.com.br/open_api</a>. Se aparecer o <b>App ID</b> e a <b>senha</b> (em
+<b>Meu API</b>), a API foi liberada. Se aparecer "--", ainda não: o pedido foi feito em 22/10. Se demorar, cobre pelo
+chat do suporte de afiliados em vez de mandar o formulário de novo.</li>
+<li>Abra o arquivo <code>W:\\Robo Shopee\\.env</code> no Bloco de Notas e cole: <code>SHOPEE_APP_ID=</code> o ID e
+<code>SHOPEE_SECRET=</code> a senha. Salve. Nunca mande a senha por chat ou WhatsApp.</li>
+<li>Aqui, clique em <b>Testar conexão com a Shopee</b>. Com <b>TUDO CERTO</b>, o botão <b>Atualizar achados</b> busca os
+produtos sozinho, com os mesmos filtros.</li></ol></div>"""
+
+
 def _pagina(modo: str = "") -> str:
+    """Tres jeitos (27/11): 'manual' (sem achados da API: o dia a dia de hoje), 'real' (achados da conta)
+    e 'demo' (SO quando pedido, com faixa de aviso e sem copiar - antes ela abria por padrao)."""
     e = html.escape
     env = ler_env()
     tem_cred = bool(env.get("SHOPEE_APP_ID") and env.get("SHOPEE_SECRET"))
-    modo = modo if modo in ("demo", "real") else ("real" if (SAIDA / "ultima" / "achados.json").exists() else "demo")
-    dados = _ler_achados(modo) or {"achados": [], "quando": None}
+    tem_achados = (SAIDA / "ultima" / "achados.json").exists()
+    if modo not in ("demo", "real") or (modo == "real" and not tem_achados):
+        modo = "real" if tem_achados else "manual"
+    dados = (_ler_achados(modo) if modo != "manual" else None) or {"achados": [], "quando": None}
     with _trava:
         est = dict(_estado)
     rodando = est["rodando"]
-    lista = dados.get("achados", [])
+    lista = [a for a in (dados.get("achados") or []) if isinstance(a, dict)]
     comprovados = [a for a in lista if a.get("comprovado")]
     novos = [a for a in lista if not a.get("comprovado")]
     quando = dados.get("quando")
-    quando_txt = (datetime.fromisoformat(quando).strftime("atualizado %d/%m às %H:%M") if quando else "ainda não atualizado")
-    origem = "DEMONSTRAÇÃO (produtos fictícios)" if modo == "demo" else "sua conta Shopee"
-    acao = "rodar" if tem_cred else "demo"
-    rotulo = "Atualizar achados" if tem_cred else "Atualizar (demonstração)"
+    try:
+        quando_txt = datetime.fromisoformat(quando).strftime("atualizado %d/%m às %H:%M") if quando else "ainda não atualizado"
+    except (TypeError, ValueError):
+        quando_txt = "ainda não atualizado"
+    demo = modo == "demo"
+    if demo:
+        subtitulo = 'DEMONSTRAÇÃO · produtos e links fictícios · <a href="/" style="color:var(--fraco)">voltar</a>'
+    elif modo == "real":
+        subtitulo = f'{e(quando_txt)} · sua conta Shopee'
+    elif tem_cred:
+        subtitulo = "conta ligada à Shopee · clique em Atualizar achados"
+    else:
+        subtitulo = "modo manual · você escolhe os produtos, o robô confere e monta as mensagens"
     trava = " disabled" if rodando else ""
+    botao_topo = (f'<form method="post" action="/executar/rodar"><button class="atualizar"{trava}>Atualizar achados'
+                  '</button></form>' if tem_cred else "")
     tags = []
     for a in lista:
-        if a["tag"] not in [t[0] for t in tags]:
-            tags.append((a["tag"], a["emoji"], a["rotulo"]))
-    chips = ['<button type="button" class="ativo" data-tag="">Todos</button>'] + [
-        f'<button type="button" data-tag="{e(t)}">{e(em)} {e(r)}</button>' for t, em, r in tags]
-    if comprovados:
-        bloco1 = f'<h2>Desconto comprovado · {len(comprovados)}</h2><div class="grade">{"".join(_card(a) for a in comprovados)}</div>'
+        if a.get("tag") not in [t[0] for t in tags]:
+            tags.append((a.get("tag"), a.get("emoji", ""), a.get("rotulo", "")))
+    chips = (['<button type="button" class="ativo" data-tag="">Todos</button>'] + [
+        f'<button type="button" data-tag="{e(str(t))}">{e(str(em))} {e(str(r))}</button>' for t, em, r in tags]
+             if lista else [])
+    bloco1 = bloco2 = ""
+    if modo != "manual":
+        if comprovados:
+            bloco1 = (f'<h2>Desconto comprovado · {len(comprovados)}</h2><div class="grade">'
+                      f'{"".join(_card(a, demo) for a in comprovados)}</div>')
+        else:
+            bloco1 = ('<h2>Desconto comprovado</h2><div class="vazio">Nenhum ainda. O "de/por" só aparece quando o robô '
+                      'já acompanhou o preço por alguns dias e viu a queda de verdade. Atualize umas 3 vezes por dia na '
+                      'primeira semana.</div>')
+        bloco2 = (f'<h2>Novidades (sem histórico ainda: só o preço atual) · {len(novos)}</h2>'
+                  f'<div class="grade">{"".join(_card(a, demo) for a in novos)}</div>') if novos else ""
+    if demo:
+        aviso = ('<div class="faixa-demo">DEMONSTRAÇÃO: os produtos, preços e links abaixo são INVENTADOS, só para '
+                 'mostrar como a busca automática vai ficar. Não poste nada daqui.</div>')
+    elif modo == "manual" and not tem_cred:
+        aviso = ('<div class="modo"><b>Pronto para usar no modo manual.</b> A busca automática depende de a Shopee '
+                 'liberar a API da conta (veja em Mais opções). Até lá: pegue os links no painel de afiliados e '
+                 'monte as postagens aqui, como no passo a passo abaixo.</div>')
     else:
-        bloco1 = ('<h2>Desconto comprovado</h2><div class="vazio">Nenhum ainda. O "de/por" só aparece quando o robô '
-                  'já acompanhou o preço por alguns dias e viu a queda de verdade. Atualize umas 3 vezes por dia na '
-                  'primeira semana.</div>')
-    bloco2 = (f'<h2>Novidades (sem histórico ainda: só o preço atual) · {len(novos)}</h2>'
-              f'<div class="grade">{"".join(_card(a) for a in novos)}</div>') if novos else ""
-    aviso = "" if tem_cred else """<div class="aviso"><b>Para usar com a conta dela:</b><ol>
-<li>No computador, abra <a href="https://affiliate.shopee.com.br/open_api" target="_blank" rel="noopener noreferrer"
-style="color:var(--texto)">affiliate.shopee.com.br/open_api</a>. Se aparecer o botão laranja <b>Aplicar</b>, clique
-e copie o <b>ID</b> e a <b>senha (token)</b>. Se não aparecer, peça a liberação (grátis) no
-<a href="https://help.shopee.com.br/portal/webform/bbce78695c364ba18c9cbceb74ec9091" target="_blank"
-rel="noopener noreferrer" style="color:var(--texto)">formulário da Shopee</a> e aguarde o e-mail.</li>
-<li>Abra o arquivo <code>W:\\Robo Shopee\\.env</code> no Bloco de Notas e cole: <code>SHOPEE_APP_ID=</code> o ID e
-<code>SHOPEE_SECRET=</code> a senha. Salve.</li>
-<li>Aqui embaixo, em <b>Mais opções</b>, clique em <b>Testar conexão com a Shopee</b>.</li></ol></div>"""
+        aviso = ""
     status = (f'<div class="rodando">Buscando ofertas… {int(time.time() - est["inicio"])}s '
               f'(pode levar uns minutos)</div>') if rodando and rodando not in ("conferir", "postagem") else ""
     # postagem que nao montou sai com codigo 1, mas o motivo ja aparece na propria caixa
@@ -441,25 +682,32 @@ rel="noopener noreferrer" style="color:var(--texto)">formulário da Shopee</a> e
     for nome, (rot, _) in COMANDOS.items():
         des = " disabled" if rodando or (nome in ("diagnostico", "rodar") and not tem_cred) else ""
         outros.append(f'<form method="post" action="/executar/{nome}"><button{des}>{e(rot)}</button></form>')
-    troca = ('<a href="/?modo=demo" style="color:var(--fraco)">ver demonstração</a>' if modo == "real"
-             else ('<a href="/?modo=real" style="color:var(--fraco)">ver achados reais</a>'
-                   if (SAIDA / "ultima" / "achados.json").exists() else ""))
+    if demo:
+        troca = ('<p><a href="/" style="color:var(--texto)">Voltar para a tela do dia a dia</a></p>')
+    elif (SAIDA / "demo" / "ultima" / "achados.json").exists():
+        troca = ('<p><a href="/?modo=demo" style="color:var(--texto)">Ver a demonstração da busca automática '
+                 '(produtos fictícios)</a></p>')
+    else:
+        troca = ""
     return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">{recarregar}
 <title>Achadinhos de hoje</title><style>{CSS}</style></head><body>
 <div class="topo"><div class="in">
-<div><h1>Achadinhos <em>de hoje</em></h1><div class="quando">{e(quando_txt)} · {e(origem)} {troca}</div></div>
+<div><h1>Achadinhos <em>de hoje</em></h1><div class="quando">{subtitulo}</div></div>
 <div class="esp"></div>
-<form method="post" action="/executar/{acao}"><button class="atualizar"{trava}>{e(rotulo)}</button></form>
+{botao_topo}
 </div></div>
-<nav class="chips">{''.join(chips)}</nav>
+{f'<nav class="chips">{"".join(chips)}</nav>' if chips else ''}
 <main>
 {aviso}{status}
+{_secao_guia(aberto=modo == "manual" and not _ler_postagens())}
 {_secao_postagem(est)}
-{_secao_conferir(est)}
 {bloco1}
 {bloco2}
 <details class="extra"><summary>Mais opções e detalhes técnicos</summary>
+{'' if tem_cred else _quadro_api()}
+{_secao_conferir(est)}
+{troca}
 <div>{''.join(outros)}</div>
 <pre>{e(est["saida"] or "nada rodou ainda nesta sessão")}</pre>
 </details>
@@ -508,8 +756,14 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] in ("/", "/index.html"):
             modo = "demo" if "modo=demo" in self.path else ("real" if "modo=real" in self.path else "")
             return self._responder(_pagina(modo).encode("utf-8"))
-        if self.path in ("/vitrine/real", "/vitrine/demo"):
-            arq = SAIDA / ("ultima" if self.path.endswith("real") else "demo/ultima") / "vitrine.html"
+        if self.path == "/vitrine/demo":  # 67a rodada: a demonstracao so na tela, com aviso e sem copiar
+            self.send_response(303)
+            self.send_header("Location", "/?modo=demo")
+            self._cabecalhos_seguranca()
+            self.end_headers()
+            return None
+        if self.path == "/vitrine/real":
+            arq = SAIDA / "ultima" / "vitrine.html"
             if arq.exists():
                 return self._responder(arq.read_bytes())
             return self._responder("Ainda não há vitrine. Rode primeiro.".encode("utf-8"), status=404)
@@ -582,13 +836,15 @@ class _Handler(BaseHTTPRequestHandler):
         self._cabecalhos_seguranca()
         self.end_headers()
 
-    def _ler_formulario(self) -> dict | None:
+    def _ler_formulario(self, limite: int | None = None) -> dict | None:
         """Todos os campos do formulario (x-www-form-urlencoded), com o mesmo limite e prazo total."""
         try:
             tamanho = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if tamanho < 0 or tamanho > LIMITE_CORPO:
+        if tamanho < 0 or tamanho > (LIMITE_CORPO if limite is None else limite):
+            if 0 < tamanho <= LIMITE_DESCARTE:
+                self._ler_corpo(tamanho)  # le e descarta: fechar com dados nao lidos anula a conexao no Windows
             return None
         corpo = self._ler_corpo(tamanho) if tamanho else b""
         if corpo is None:
@@ -643,7 +899,14 @@ class _Handler(BaseHTTPRequestHandler):
             modo = campos.get("modo", "postar")
             tag = campos.get("tag", "maternidade")
             tag = tag if len(tag) <= 40 else "maternidade"
-            if len(texto) > TAM_LOTE:
+            # 73a rodada: caixa que veio do arquivo da Shopee leva o vinculo; vinculo que nao confere mais
+            # (outra aba importou, avancou ou descartou) RECUSA - nunca monta sem conferir o produto esperado
+            vinculado = "importacao" in campos or "leva" in campos
+            esperados = _esperados_da_leva(campos.get("importacao"), campos.get("leva")) if vinculado else {}
+            if vinculado and esperados is None:
+                aviso = ("Esta caixa veio de um arquivo da Shopee que mudou depois (outra aba importou, avançou ou "
+                         "descartou). Recarregue a página e confira a caixa de novo.")
+            elif len(texto) > TAM_LOTE:
                 aviso = f"Texto grande demais: cole até {MAX_LOTE} produtos por vez."
             elif modo not in ("postar", "anotar"):
                 aviso = "Escolha Montar postagens ou Só anotar os preços."
@@ -653,16 +916,58 @@ class _Handler(BaseHTTPRequestHandler):
                 args = ["lote", "--texto", texto, "--tag", tag, "--modo", modo]
                 if campos.get("confirmo") == "nao-e-nbcal":  # caixa marcada pela pessoa
                     args += ["--confirmo", "nao-e-nbcal"]
+                if esperados:  # 72a: o produto que cada link do arquivo TEM de abrir
+                    import json
+                    args += ["--esperados", json.dumps(esperados, separators=(",", ":"))]
                 threading.Thread(target=_executar, args=("postagem", args), daemon=True).start()
+                # a leva do arquivo saiu da caixa: nao volta a aparecer (so a leva DESTE formulario)
+                _marcar_importacao(campos.get("importacao"), campos.get("leva"), enviado=True)
                 time.sleep(0.3)
             else:
                 aviso = "Já tem outra ação rodando; espere terminar e tente de novo."
+        self._voltar_para_postagem(aviso)
+
+    def _voltar_para_postagem(self, aviso: str):
         with _trava:
             _estado["aviso_postagem"] = aviso
         self.send_response(303)
         self.send_header("Location", "/?aba=postagem")
         self._cabecalhos_seguranca()
         self.end_headers()
+
+    def _importar(self):
+        """POST /importar: o arquivo da Shopee (lido no navegador e enviado como texto) vira o relatorio
+        em saida/importacao.json e a primeira leva vai para a caixa. Nao roda nada na rede."""
+        campos = self._ler_formulario(LIMITE_IMPORTACAO)
+        if campos is None:
+            return self._voltar_para_postagem("Não consegui receber o arquivo (grande demais ou chegou incompleto). "
+                                              "Na Shopee, marque menos produtos e tente de novo.")
+        try:
+            rel = importar(campos.get("csv", ""), ler_nicho())
+        except Exception:  # noqa: BLE001 - arquivo estranho nunca derruba o painel
+            rel = {"versao": VERSAO_IMPORTACAO, "erro": "Não consegui ler o arquivo.", "aprovados": [],
+                   "recusados": []}
+        import secrets
+        rel.update(quando=datetime.now().isoformat(timespec="seconds"), inicio=0, enviado=False,
+                   arquivo=" ".join(campos.get("arquivo", "").split())[:80], id=secrets.token_hex(8))
+        with _trava:
+            salvar_importacao(SAIDA, rel)
+        self._voltar_para_postagem("")
+
+    def _importacao_proxima(self):
+        campos = self._ler_formulario() or {}
+        _marcar_importacao(campos.get("importacao"), campos.get("leva"), proxima=True)
+        self._voltar_para_postagem("")
+
+    def _importacao_limpar(self):
+        campos = self._ler_formulario() or {}
+        with _trava:  # so descarta o arquivo E a leva que a tela mostrava (68a: aba antiga nao apaga)
+            imp = ler_importacao(SAIDA)
+            mesma = (imp is not None and bool(imp.get("id")) and campos.get("importacao") == imp["id"]
+                     and campos.get("leva") == str(imp["inicio"]))
+            if imp is None or mesma:  # relatorio ilegivel tambem pode ser descartado
+                (SAIDA / "importacao.json").unlink(missing_ok=True)
+        self._voltar_para_postagem("")
 
     def do_POST(self):  # noqa: N802
         if not self._origem_confiavel(exigir_origem=True):
@@ -681,13 +986,20 @@ class _Handler(BaseHTTPRequestHandler):
             return self._postagem()
         if self.path == "/lote":
             return self._lote()
+        if self.path == "/importar":
+            return self._importar()
+        if self.path == "/importar/proxima":
+            return self._importacao_proxima()
+        if self.path == "/importar/limpar":
+            return self._importacao_limpar()
         nome = self.path.rsplit("/", 1)[-1]
         if self.path.startswith("/executar/") and nome in COMANDOS:
             if reservar(nome):
                 threading.Thread(target=_executar, args=(nome,), daemon=True).start()
                 time.sleep(0.3)
         self.send_response(303)
-        self.send_header("Location", "/")
+        # a demonstracao so aparece quando pedida (27/11): quem gera vai direto para ela
+        self.send_header("Location", "/?modo=demo" if self.path == "/executar/demo" else "/")
         self._cabecalhos_seguranca()
         self.end_headers()
 

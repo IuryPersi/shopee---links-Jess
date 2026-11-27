@@ -297,9 +297,10 @@ def _trocar_ultima(arquivos: dict, ultima: Path, avisos: list, log: Callable) ->
 
 
 def rodar(cliente, banco: Banco, cfg: dict, pasta_saida: Path, agora: float | None = None,
-          log: Callable = print, verificador: Callable | None = None) -> Resultado:
+          log: Callable = print, verificador: Callable | None = None, demo: bool = False) -> Resultado:
     """verificador(link, item_id) -> (estado, detalhe): confere se cada link abre o produto
-    (robo.links). None = nao confere (demo e testes, sem internet)."""
+    (robo.links). None = nao confere (demo e testes, sem internet). `demo`: saidas sem nada copiavel,
+    marcadas como demonstracao, e nunca copiadas para as pastas extras (copiar_para)."""
     agora = time.time() if agora is None else agora
     res = Resultado()
     recuperar_ultima(Path(pasta_saida) / "ultima")  # antes de qualquer coisa que possa falhar
@@ -334,7 +335,7 @@ def rodar(cliente, banco: Banco, cfg: dict, pasta_saida: Path, agora: float | No
         quando = datetime.fromtimestamp(agora)
         resumo = {"lidas": res.lidas, "produtos_no_banco": banco.resumo()["produtos"]}
         pasta = Path(pasta_saida) / quando.strftime("%Y-%m-%d_%H%M%S")
-        res.arquivos = salvar_saidas(pasta, res.escolhidos, res.recusados, cfg, quando, resumo, res.top)
+        res.arquivos = salvar_saidas(pasta, res.escolhidos, res.recusados, cfg, quando, resumo, res.top, demo=demo)
         # so agora a memoria registra: o que nao chegou a vitrine nao conta como sugerido
         for tag, lista in res.escolhidos.items():
             for c in lista:
@@ -342,7 +343,7 @@ def rodar(cliente, banco: Banco, cfg: dict, pasta_saida: Path, agora: float | No
         banco.commit()
         if not _trocar_ultima(res.arquivos, Path(pasta_saida) / "ultima", res.avisos, log):
             res.saida_parcial = True
-        for extra in cfg["coleta"].get("copiar_para") or []:
+        for extra in ([] if demo else cfg["coleta"].get("copiar_para") or []):
             _copiar(res.arquivos, Path(extra), res.avisos, log)
         return res
     finally:

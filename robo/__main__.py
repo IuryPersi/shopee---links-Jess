@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .banco import Banco, RodadaEmAndamento, Trava
-from .config import RAIZ, ler_env, ler_nicho
+from .config import RAIZ, ler_conta, ler_env, ler_nicho
 from .shopee_api import CAMPOS_OFERTA, ClienteShopee, ErroShopee
 
 PASTA_DADOS = RAIZ / "dados"
@@ -168,7 +168,7 @@ def cmd_demo() -> int:
     banco = Banco(":memory:")
     agora = time.time()
     semear_historico(banco, agora)
-    res = rodar(ClienteDemo(), banco, cfg, PASTA_SAIDA / "demo", agora=agora, log=print)
+    res = rodar(ClienteDemo(), banco, cfg, PASTA_SAIDA / "demo", agora=agora, log=print, demo=True)
     banco.fechar()
     print(f"Demo: {res.total_escolhidos} escolhidas de {res.lidas}. Recusas: {dict(res.recusados)}")
     print(f"Abra: {PASTA_SAIDA / 'demo' / 'ultima' / 'vitrine.html'}")
@@ -284,7 +284,8 @@ def cmd_postagem(argv: list[str], abrir=None) -> int:
         agora = time.time()  # o MESMO instante calcula o "De" e grava a anotacao (63a rodada)
         r = montar_postagem(args["link"].strip(), args["preco"], ler_nicho(), nome_digitado=args.get("nome", ""),
                             tag=args.get("tag", "maternidade"), abrir=abrir,
-                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes, agora=agora)
+                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes, agora=agora,
+                            id_afiliado=ler_conta(PASTA_DADOS))
         _anotar(banco, r, agora)
     finally:
         banco.fechar()
@@ -311,9 +312,10 @@ def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
     Saida: 0 ao menos um deu certo | 1 nenhum."""
     from .links import examinar_link
     from .postagem import MAX_LOTE, TAM_LOTE, assinar, ler_lote, montar_postagem
-    args =_argumentos(argv, ("texto", "tag", "modo", "confirmo"))
+    args = _argumentos(argv, ("texto", "tag", "modo", "confirmo", "esperados"))
+    esperados = _ler_esperados(args.get("esperados")) if args else None
     if not args or not args.get("texto") or args.get("modo", "postar") not in ("postar", "anotar") \
-            or len(args["texto"]) > TAM_LOTE:
+            or len(args["texto"]) > TAM_LOTE or esperados is None:
         print('Uso: python -m robo lote --texto "https://s.shopee.com.br/... 29,90" [--tag maternidade] '
               f'[--modo postar|anotar]  (ate {MAX_LOTE} produtos, um por linha)')
         return 1
@@ -323,6 +325,7 @@ def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
         return 1
     so_anotar = args.get("modo") == "anotar"
     cfg = ler_nicho()
+    id_afiliado = ler_conta(PASTA_DADOS)
     print(f"{'Anotando o preco de' if so_anotar else 'Montando'} {len(itens)} produto(s)...", flush=True)
     resultados, seguidos, certos = [], 0, 0
     banco, anotacoes = _historico_anotado()
@@ -343,12 +346,16 @@ def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
                         time.sleep(pausa)
                 agora = time.time()  # o MESMO instante calcula o "De" e grava a anotacao (63a rodada)
                 try:
-                    if so_anotar:
+                    errado = _outro_produto(exame, esperados.get(item["link"]))
+                    if errado:
+                        r = errado
+                    elif so_anotar:
                         r = _so_anotar(item, exame, cfg, anotacoes, banco, agora)
                     else:
                         r = montar_postagem(item["link"], item["preco"], cfg, nome_digitado=item["nome"],
                                             tag=args.get("tag", "maternidade"), exame=exame, agora=agora,
-                                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes)
+                                            confirmado=args.get("confirmo") == "nao-e-nbcal", anotacoes=anotacoes,
+                                            id_afiliado=id_afiliado)
                         _anotar(banco, r, agora)
                 except Exception as e:  # noqa: BLE001 - 64a: um produto estranho nunca derruba o lote
                     r = {"ok": False, "link": item["link"],
@@ -369,6 +376,35 @@ def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
         print(f"ATENCAO: {ignoradas} linha(s) sem link ou alem dos {MAX_LOTE} primeiros produtos ficaram de fora.")
     print(f"Pronto: {certos} de {len(itens)} {'anotado(s)' if so_anotar else 'com mensagem pronta'}.")
     return 0 if certos else 1
+
+
+def _ler_esperados(texto) -> dict[str, int] | None:
+    """--esperados '{"LINK": ID, ...}' (o painel manda quando a caixa veio do arquivo da Shopee). Ausente =
+    {} (nada a comparar); malformado = None (o comando recusa)."""
+    import json
+    from .links import links_do_texto
+    from .postagem import MAX_LOTE, item_valido
+    if texto is None:
+        return {}
+    try:
+        dados = json.loads(texto)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(dados, dict) or len(dados) > MAX_LOTE:
+        return None
+    if not all(isinstance(k, str) and links_do_texto(k, limite=2) == [k] and item_valido(v) for k, v in dados.items()):
+        return None
+    return dados
+
+
+def _outro_produto(exame: dict, esperado: int | None) -> dict | None:
+    """72a rodada: o link do arquivo da Shopee tem de abrir o produto do arquivo. A pagina final de outro
+    produto (ID diferente) recusa a linha - sem mensagem e sem anotar preco no produto errado."""
+    if esperado is None or exame.get("estado") != "produto" or exame.get("item") == esperado:
+        return None
+    return {"ok": False, "link": exame.get("link"),
+            "motivos": [f"Link: leva a outro produto (ID {exame.get('item')}), não ao do arquivo da Shopee "
+                        f"(ID {esperado}). Gere o link de novo para este produto."]}
 
 
 def _so_anotar(item: dict, exame: dict, cfg: dict, anotacoes, banco: Banco, agora: float) -> dict:

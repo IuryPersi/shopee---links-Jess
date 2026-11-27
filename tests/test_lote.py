@@ -459,6 +459,7 @@ class TestTelaLote(unittest.TestCase):
         cls.P = P
         cls.tmp = tempfile.TemporaryDirectory()
         cls.saida_antes, P.SAIDA = P.SAIDA, Path(cls.tmp.name)
+        cls.conta_antes, P.ler_conta = P.ler_conta, lambda: None  # nunca a conta real do dados/
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), P._Handler)
         cls.porta = cls.srv.server_address[1]
         cls.porta_antes, P.PORTA = P.PORTA, cls.porta
@@ -468,7 +469,7 @@ class TestTelaLote(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
         cls.srv.server_close()
-        cls.P.SAIDA, cls.P.PORTA = cls.saida_antes, cls.porta_antes
+        cls.P.SAIDA, cls.P.PORTA, cls.P.ler_conta = cls.saida_antes, cls.porta_antes, cls.conta_antes
         cls.tmp.cleanup()
 
     def setUp(self):

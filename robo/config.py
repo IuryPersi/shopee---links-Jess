@@ -31,6 +31,20 @@ def ler_env(caminho: Path | None = None) -> dict[str, str]:
     return valores
 
 
+def ler_conta(pasta: Path | None = None) -> str | None:
+    """O ID de afiliado da conta dela (so os digitos), em dados/conta.json - fora do Git, porque o
+    repositorio e publico. Arquivo ausente ou estranho = None (o robo nao exige uma conta especifica)."""
+    arq = (pasta or RAIZ / "dados") / "conta.json"
+    try:
+        valor = json.loads(arq.read_text(encoding="utf-8-sig")).get("id_afiliado")
+    except (OSError, ValueError, AttributeError):
+        return None
+    valor = str(valor or "").strip()
+    if valor.startswith("an_"):
+        valor = valor[3:]
+    return valor if valor.isascii() and valor.isdigit() and 1 <= len(valor) <= 20 else None
+
+
 def ler_nicho(caminho: Path | None = None) -> dict:
     caminho = caminho or RAIZ / "config" / "nicho.json"
     cfg = json.loads(caminho.read_text(encoding="utf-8-sig"))  # Bloco de Notas salva com BOM
