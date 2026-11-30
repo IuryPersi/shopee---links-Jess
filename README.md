@@ -21,8 +21,8 @@ Funciona de dois jeitos:
    fechá-la desliga o painel.
 2. No computador, abra o [painel de afiliados](https://affiliate.shopee.com.br/),
    vá em **Oferta → Oferta de produto**, escolha a categoria (ex.: Mãe e Bebê),
-   prefira os mais vendidos, **marque os produtos** e clique em **Obter link**.
-   A Shopee baixa um arquivo `.csv` com os links da conta.
+   prefira os mais vendidos, **marque os produtos**, escolha o link **curto** e
+   clique em **Obter link**. A Shopee baixa um arquivo `.csv` com os links da conta.
 3. Na tela do robô, clique em **📄 Importar arquivo da Shopee** e escolha esse
    arquivo. O robô separa os produtos dentro do padrão (veja abaixo) e põe na
    caixa, os mais vendidos primeiro, 10 por leva.
@@ -37,6 +37,10 @@ e cole na caixa com o preço: `https://s.shopee.com.br/… 29,90`.
 **De quanto em quanto tempo?** Sem a Open API nada chega sozinho: faça uma leva
 quando quiser (por exemplo, de manhã e à noite). Cada preço fica anotado, e o
 "De R$ X" aparece quando o mesmo produto cai de verdade.
+
+**Para postar pelo celular:** clique em **Copiar as N mensagens de hoje** e cole
+numa conversa sua no WhatsApp Web (ou no Telegram). No celular, copie cada
+mensagem de lá e poste. No Instagram, marque **"parceria paga"**.
 
 ### O arquivo da Shopee (Importar)
 
@@ -55,15 +59,39 @@ tolerância e **mostra o que entendeu** ("Colunas que o robô leu no arquivo"):
 - preço com faixa (produto com variações de preço) vai para "fora do padrão":
   monte esse à mão, com o preço da opção que for divulgar;
 - a coluna de preço "original"/"de" é **ignorada de propósito**: o "De R$ X" só
-  vem do histórico do robô.
+  vem do histórico do robô;
+- só vale **link curto** (`s.shopee.com.br/…`). O link longo já traz a marcação de
+  afiliado escrita no endereço, que o robô não aceita como prova; o relatório
+  avisa para baixar o arquivo de novo com o link curto.
 
 Os produtos fora do padrão aparecem com o motivo ("Fora do padrão: por quê").
 
 ### A conta dela
 
-Em `dados/conta.json` (fora do Git) fica o ID de afiliado da conta
-(`{"id_afiliado": "…"}`, o número depois de `an_` nos links). Com ele, link com
-a marcação de **outra** conta é recusado: a comissão iria para outra pessoa.
+O robô guarda o ID de afiliado da conta (o número depois de `an_` nos links) em
+`dados/conta.json`, fora do Git. Com ele, link com a marcação de **outra** conta
+é recusado: a comissão iria para outra pessoa. **Sem a conta, o robô não monta
+mensagens** (só anota preços). Para informar ou trocar, use o campo da própria
+tela (no guia, ou em **Mais opções**): dá para digitar o número ou colar um link
+dela inteiro. A troca não acontece no meio de uma montagem.
+
+Os botões de copiar pedem o texto ao robô na hora do clique: ele confere de novo a
+assinatura, as regras e a conta. Uma aba antiga, aberta antes de trocar a conta,
+não copia nada que deixou de valer.
+
+### Instalar em outro computador
+
+1. Instale o Python 3.11 ou mais novo em
+   [python.org/downloads](https://www.python.org/downloads/). Na instalação,
+   marque **"Add python.exe to PATH"**.
+2. Baixe o robô do GitHub (botão verde **Code → Download ZIP**) e extraia numa
+   pasta, por exemplo `C:\Robo Shopee`.
+3. Dois cliques em `PAINEL.bat`. Ele acha o Python sozinho; se não achar, diz o
+   que instalar.
+4. Na tela, informe a conta de afiliado (veja acima).
+
+O histórico de preços, as postagens e a conta ficam só no computador onde foram
+feitos (pastas `dados/` e `saida/`, fora do Git).
 
 ### Demonstração
 
@@ -282,7 +310,7 @@ filtros e bloqueios.
 py -3.12 -m unittest discover -s tests
 ```
 
-Os 351 testes rodam sem internet. No computador de desenvolvimento, um gancho
+Os 359 testes rodam sem internet. No computador de desenvolvimento, um gancho
 `pre-commit` roda a suíte e barra commit com teste falhando. O histórico da auditoria externa
 (Codex), a validação real na Shopee e os riscos aceitos estão em
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).

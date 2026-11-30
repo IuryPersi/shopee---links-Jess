@@ -283,6 +283,8 @@ class TestComandoLote(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.antes = (M.PASTA_SAIDA, M.PASTA_DADOS)
         M.PASTA_SAIDA = M.PASTA_DADOS = Path(self.tmp.name)
+        # 30/11 (79a): montar exige a conta - a conta FICTICIA dos testes (a marcacao do abridor)
+        (Path(self.tmp.name) / "conta.json").write_text('{"id_afiliado": "10000000001"}', encoding="utf-8")
 
     def tearDown(self):
         self.M.PASTA_SAIDA, self.M.PASTA_DADOS = self.antes
@@ -459,7 +461,7 @@ class TestTelaLote(unittest.TestCase):
         cls.P = P
         cls.tmp = tempfile.TemporaryDirectory()
         cls.saida_antes, P.SAIDA = P.SAIDA, Path(cls.tmp.name)
-        cls.conta_antes, P.ler_conta = P.ler_conta, lambda: None  # nunca a conta real do dados/
+        cls.conta_antes, P.ler_conta = P.ler_conta, lambda *a: "10000000001"  # a conta FICTICIA dos testes, nunca a real
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), P._Handler)
         cls.porta = cls.srv.server_address[1]
         cls.porta_antes, P.PORTA = P.PORTA, cls.porta
@@ -534,6 +536,14 @@ class TestTelaLote(unittest.TestCase):
     def secao(self):
         return self.P._pagina("demo").split('id="postagem"')[1].split('id="conferir"')[0]
 
+    def lista_do_dia(self) -> str | None:
+        """O texto que o botao 'Copiar as N mensagens de hoje' recebe do robo (79a: pedido na hora)."""
+        c = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=5)
+        c.request("GET", "/mensagens-de-hoje")
+        r = c.getresponse()
+        texto = r.read().decode("utf-8")
+        return texto if r.status == 200 else None
+
     def test_mudar_a_data_ou_a_ordem_no_arquivo_nao_engana_a_lista(self):  # 62a rodada
         hoje = datetime.now().isoformat(timespec="seconds")
         primeira = self._pronta(CURTO1, "39,90", [], hoje)
@@ -543,13 +553,15 @@ class TestTelaLote(unittest.TestCase):
         secao = self.secao()
         self.assertIn("Copiar as 2 mensagens de hoje", secao)  # a antiga com data trocada nao conta
         self.assertIn("Registro não confere", secao)
-        botao = secao.split("Copiar as 2 mensagens de hoje")[0].rsplit("data-copiar=", 1)[1]
-        self.assertLess(botao.index("R$ 39,90"), botao.index("R$ 25,90"))
+        lista = self.lista_do_dia()
+        self.assertLess(lista.index("R$ 39,90"), lista.index("R$ 25,90"))
+        self.assertNotIn("R$ 24,90", lista)
         self._gravar([primeira, segunda])  # reordenar o arquivo nao muda a ordem copiada
-        botao = self.secao().split("Copiar as 2 mensagens de hoje")[0].rsplit("data-copiar=", 1)[1]
-        self.assertLess(botao.index("R$ 39,90"), botao.index("R$ 25,90"))
+        lista = self.lista_do_dia()
+        self.assertLess(lista.index("R$ 39,90"), lista.index("R$ 25,90"))
         self._gravar([{**primeira, "ordem": segunda["ordem"] + 1}, segunda])  # trocar a ordem quebra a assinatura
         self.assertNotIn("mensagens de hoje", self.secao())
+        self.assertNotIn("R$ 39,90", self.lista_do_dia())
         sem_lista = {k: v for k, v in primeira.items() if k != "assinados"}
         self.assertFalse(registro_confiavel(sem_lista, CFG))
 
@@ -577,9 +589,11 @@ class TestTelaLote(unittest.TestCase):
         secao = self.secao()
         self.assertIn("De R$ 100,00 por R$ 60,00 (-40%)", secao)
         self.assertIn("Copiar as 2 mensagens de hoje", secao)
-        botao = secao.split("Copiar as 2 mensagens de hoje")[0].rsplit("data-copiar=", 1)[1]
-        self.assertLess(botao.index("R$ 60,00"), botao.index("R$ 25,90"))  # na ordem em que foram montadas
-        self.assertNotIn("R$ 24,90", botao)  # a de outro dia fica fora da lista do dia
+        lista = self.lista_do_dia()
+        self.assertLess(lista.index("R$ 60,00"), lista.index("R$ 25,90"))  # na ordem em que foram montadas
+        self.assertNotIn("R$ 24,90", lista)  # a de outro dia fica fora da lista do dia
+        self.assertNotIn("#publi", secao)  # 79a: o texto copiavel (que comeca com #publi) nao fica na pagina
+        self.assertIn("#publi", lista)
         self.assertIn("preço anotado", secao)
         self.assertNotIn("<b>Toalha", secao)
         self.assertNotIn("<script>x", secao)

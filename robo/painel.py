@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import RAIZ, ler_conta, ler_env, ler_nicho
+from .config import RAIZ, id_de_afiliado, ler_conta, ler_env, ler_nicho, salvar_conta
 from .importar import (VERSAO_IMPORTACAO, importar, ler_importacao, numero_seguro, salvar_importacao,
                        texto_da_leva)
 from .postagem import (MAX_LOTE, MAX_POSTAGENS, TAM_LOTE, TEXTO_CONFIRMACAO_LOTE, VERSAO_POSTAGEM, linha_de_preco,
@@ -33,6 +33,7 @@ from .texto import milhar, reais
 
 PORTA = 8031
 SAIDA = RAIZ / "saida"
+PASTA_DADOS = RAIZ / "dados"  # conta.json (testes trocam)
 COMANDOS = {
     "demo": ("Gerar demonstração", ["demo"]),
     "diagnostico": ("Testar conexão com a Shopee", ["diagnostico"]),
@@ -179,6 +180,13 @@ JS = """
 async function copiar(t){try{await navigator.clipboard.writeText(t);return true}catch(e){
   const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();
   document.execCommand('copy');a.remove();return true}}
+function feito(b){const antes=b.textContent;b.textContent='Copiado ✓';b.classList.add('feito');
+  setTimeout(()=>{b.textContent=antes;b.classList.remove('feito')},1500)}
+document.querySelectorAll('[data-pedir]').forEach(b=>b.addEventListener('click',()=>{
+  let x=null;try{x=new XMLHttpRequest();x.open('GET',b.dataset.pedir,false);x.send()}catch(e){x=null}
+  if(!x||x.status!==200){alert(x&&x.responseText?x.responseText:'Não consegui falar com o robô: confira se a janela preta está aberta.');
+    location.reload();return}
+  copiar(x.responseText).then(()=>feito(b))}));
 document.querySelectorAll('[data-copiar]').forEach(b=>b.addEventListener('click',async()=>{
   await copiar(b.dataset.copiar);const antes=b.textContent;b.textContent='Copiado ✓';b.classList.add('feito');
   setTimeout(()=>{b.textContent=antes;b.classList.remove('feito')},1500)}));
@@ -302,6 +310,58 @@ def _num(valor) -> bool:
     return numero_seguro(valor)
 
 
+def _entra_na_lista_do_dia(p: dict, hoje) -> bool:
+    """62a rodada: so entra na lista do dia quem tem data e ordem ASSINADAS e e de hoje."""
+    assinados = p.get("assinados") or []
+    if not ("quando" in assinados and "ordem" in assinados and isinstance(p.get("ordem"), int)):
+        return False
+    try:
+        return datetime.fromisoformat(str(p.get("quando"))).date() == hoje
+    except ValueError:
+        return False
+
+
+def _postagens_liberadas() -> list[dict]:
+    """As postagens que PODEM ser copiadas AGORA: conta configurada e registro que confere de novo (assinatura,
+    regras de hoje, conta atual). Usada pelos botoes de copiar a cada clique (79a rodada: uma aba antiga nunca
+    copia o que deixou de valer - o texto nao fica na pagina)."""
+    try:
+        cfg = ler_nicho()
+    except Exception:  # noqa: BLE001 - sem as regras, nada e liberado
+        return []
+    conta = ler_conta(PASTA_DADOS)
+    if not conta:
+        return []
+    return [p for p in _ler_postagens() if p.get("ok") is True and registro_confiavel(p, cfg, conta)]
+
+
+_NAO_VALE_MAIS = ("Esta mensagem não vale mais (conta trocada, arquivo alterado ou regra nova). "
+                  "A página vai recarregar.")
+
+
+def _texto_para_copiar(caminho: str) -> tuple[int, str]:
+    """GET /mensagem?a=<assinatura>&tipo=link|feed e GET /mensagens-de-hoje: (status, texto)."""
+    from urllib.parse import parse_qs
+    partes = urlsplit(caminho)
+    liberadas = _postagens_liberadas()
+    if partes.path == "/mensagens-de-hoje":
+        hoje = datetime.now().date()
+        do_dia = sorted((p["ordem"], p["mensagem"]) for p in liberadas if _entra_na_lista_do_dia(p, hoje))
+        if not do_dia:
+            return 409, _NAO_VALE_MAIS
+        return 200, "\n\n".join(m for _, m in do_dia)
+    consulta = parse_qs(partes.query, keep_blank_values=True)
+    assinatura, tipo = consulta.get("a", [""]), consulta.get("tipo", [""])
+    if len(assinatura) != 1 or len(tipo) != 1 or tipo[0] not in ("link", "feed"):
+        return 400, "Pedido estranho."
+    for p in liberadas:
+        if p.get("assinatura") == assinatura[0]:
+            texto = p.get("mensagem") if tipo[0] == "link" else p.get("mensagem_feed")
+            if isinstance(texto, str) and texto:
+                return 200, texto
+    return 409, _NAO_VALE_MAIS
+
+
 def _relatorio_importacao(imp: dict | None, trava: str) -> tuple[str, str, str]:
     """(quadro do ultimo arquivo importado, texto da leva para a caixa, campos ocultos que ligam o
     formulario a ESTA importacao e leva). Tudo o que vem do arquivo salvo e escapado; as linhas da
@@ -393,10 +453,13 @@ def _secao_postagem(est: dict) -> str:
         cfg = {}
     hoje = datetime.now().date()
     de_hoje: list[tuple[int, str]] = []
-    conta = ler_conta()
+    conta = ler_conta(PASTA_DADOS)
     for p in _ler_postagens():
-        if p.get("ok") is True and not registro_confiavel(p, cfg, conta):  # 46a: so o que confere de novo
-            if conta and registro_confiavel(p, cfg) and p.get("afiliado") != f"an_{conta}":
+        if p.get("ok") is True and not conta:  # 79a rodada: sem a conta dela, nenhuma mensagem fica copiavel
+            p = {**p, "ok": False, "tipo": None, "motivos": [
+                "Informe a sua conta de afiliado (campo no guia, acima) para liberar esta mensagem."]}
+        elif p.get("ok") is True and not registro_confiavel(p, cfg, conta):  # 46a: so o que confere de novo
+            if registro_confiavel(p, cfg) and p.get("afiliado") != f"an_{conta}":
                 motivo = (f"Este link é de outra conta de afiliado ({p.get('afiliado')}), não da sua (an_{conta}): "
                           "gere o link na sua conta e monte de novo.")
             else:
@@ -418,7 +481,7 @@ def _secao_postagem(est: dict) -> str:
             # 62a rodada: so entra na lista do dia quem tem data e ordem ASSINADAS (mudar a data no
             # arquivo quebra a assinatura; registro antigo, sem elas, fica so no seu cartao)
             assinados = p.get("assinados") or []
-            if dia == hoje and "quando" in assinados and "ordem" in assinados and isinstance(p.get("ordem"), int):
+            if _entra_na_lista_do_dia(p, hoje):
                 de_hoje.append((p["ordem"], p["mensagem"]))
             avisos = "".join(f'<p class="aviso-card">⚠ {e(str(a))}</p>' for a in (p.get("avisos") or []))
             link = str(p.get("link") or "")
@@ -428,8 +491,8 @@ def _secao_postagem(est: dict) -> str:
             cartoes.append(f"""<li class="r-ok"><span class="ic">✓</span><div class="txt">
 <p><b>{e(str(p.get("emoji", "")))} {e(str(p.get("nome", "")))}</b> · {valor}</p>
 <p class="hist">{e(quando)} · link conferido · confira o preço no app antes de postar</p>{historico}{avisos}</div>
-<div class="mini"><button type="button" data-copiar="{e(p["mensagem"])}">Copiar mensagem</button>
-<button type="button" data-copiar="{e(str(p.get("mensagem_feed", "")))}">Feed</button>{abrir}</div></li>""")
+<div class="mini"><button type="button" data-pedir="/mensagem?a={e(p["assinatura"])}&amp;tipo=link">Copiar mensagem</button>
+<button type="button" data-pedir="/mensagem?a={e(p["assinatura"])}&amp;tipo=feed">Feed</button>{abrir}</div></li>""")
         else:
             motivos = "".join(f"<p>{e(str(m))}</p>" for m in (p.get("motivos") or ["não montou"]))
             cartoes.append(f"""<li class="r-erro"><span class="ic">✗</span><div class="txt">{motivos}
@@ -438,8 +501,9 @@ def _secao_postagem(est: dict) -> str:
                if rodando == "postagem" else "")
     aviso = f'<p class="aviso-card">{e(est["aviso_postagem"])}</p>' if est.get("aviso_postagem") else ""
     trava = " disabled" if rodando else ""
-    # lista do dia: as mensagens prontas de hoje, na ordem em que foram montadas, uma depois da outra
-    todas = (f'<p><button type="button" class="atualizar" data-copiar="{e((chr(10) * 2).join(m for _, m in sorted(de_hoje)))}">'
+    # lista do dia: as mensagens prontas de hoje, na ordem em que foram montadas, uma depois da outra. 79a
+    # rodada: o TEXTO nao fica na pagina - o botao pede ao robo na hora, que confere conta e assinatura de novo
+    todas = (f'<p><button type="button" class="atualizar" data-pedir="/mensagens-de-hoje">'
              f'Copiar as {len(de_hoje)} mensagens de hoje</button></p>' if len(de_hoje) > 1 else "")
     exemplo = "https://s.shopee.com.br/AbC123 29,90\nhttps://s.shopee.com.br/XyZ789 R$ 54,90 Almofada de Amamentação"
     relatorio, preenchido, ocultos = _relatorio_importacao(ler_importacao(SAIDA), trava)
@@ -567,18 +631,20 @@ def _secao_guia(aberto: bool) -> str:
     nota = str(f.get("nota_minima", 4.8)).replace(".", ",")
     faixa = f'{reais(float(f.get("preco_minimo", 12)))} a {reais(float(f.get("preco_maximo", 300)))}'
     comissao = str(round(float(f.get("comissao_minima", 0.03)) * 100, 1)).replace(".0", "").replace(".", ",")
-    conta = ler_conta()
+    conta = ler_conta(PASTA_DADOS)
     conta_txt = (f'<p class="dica conta">✓ Só entram links com a <b>sua</b> marcação de afiliado (an_{e(conta)}): link '
-                 'gerado por outra pessoa daria a comissão a ela.</p>' if conta else
-                 '<p class="dica">Para o robô recusar links de outras contas, ponha o seu ID de afiliado em '
-                 '<code>dados\\conta.json</code>.</p>')
+                 'gerado por outra pessoa daria a comissão a ela. (Trocar a conta: Mais opções.)</p>' if conta else
+                 f'<p class="dica"><b>Falta dizer qual é a sua conta de afiliado:</b> sem ela o robô não monta as '
+                 f'mensagens (só anota preços), porque não teria como recusar link de outra pessoa, que daria a comissão '
+                 f'a ela.</p>{_form_conta("Salvar a minha conta")}')
     return f"""<details class="guia" id="guia"{' open' if aberto else ''}><summary>Como pegar os links e escolher
 bons produtos</summary>
 <ol class="passos">
 <li><b>No computador</b>, abra o <a href="https://affiliate.shopee.com.br/" target="_blank" rel="noopener noreferrer">painel
 de afiliados</a> e vá em <b>Oferta → Oferta de produto</b>. Escolha a categoria (ex.: Mãe e Bebê) e prefira os mais
 vendidos.</li>
-<li><b>Marque os produtos</b> e clique em <b>Obter link</b>. A Shopee baixa um arquivo <b>.csv</b> com os seus links.</li>
+<li><b>Marque os produtos</b>, escolha o link <b>curto</b> e clique em <b>Obter link</b>. A Shopee baixa um arquivo
+<b>.csv</b> com os seus links.</li>
 <li>Aqui, clique em <b>📄 Importar arquivo da Shopee</b> e escolha esse arquivo. O robô separa os produtos dentro do
 padrão e põe na caixa, os mais vendidos primeiro.</li>
 <li>Revise a caixa, marque a confirmação e clique em <b>Montar postagens</b>. O robô confere cada link na Shopee e monta as
@@ -593,8 +659,24 @@ e você confere no app.</p>
 <p class="dica"><b>De quanto em quanto tempo?</b> Sem a API da Shopee, nada chega sozinho: faça uma leva quando quiser
 (por exemplo, de manhã e à noite). Cada preço fica anotado; quando um produto cai de verdade (anotado em 3 dias
 diferentes, ao longo de 4 dias ou mais), a mensagem sai com "De R$ X por R$ Y". O "de" que a loja mostra nunca é usado.</p>
+<p class="dica"><b>Para postar pelo celular:</b> clique em <b>Copiar as N mensagens de hoje</b> e cole numa conversa sua no
+WhatsApp Web (ou no Telegram). No celular, é só copiar cada mensagem de lá e postar. No Instagram, marque "parceria paga".</p>
 {conta_txt}
 </details>"""
+
+
+def _secao_conta() -> str:
+    """Mais opcoes: a conta de afiliado que o robo exige nos links (dados/conta.json), com troca."""
+    conta = ler_conta(PASTA_DADOS)
+    atual = f"an_{html.escape(conta)}" if conta else "não configurada (o robô aceita link de qualquer conta)"
+    return (f'<div class="relatorio caixa-conta" id="conta"><p><b>Conta de afiliado:</b> {atual}</p>'
+            f'{_form_conta("Trocar a conta" if conta else "Salvar a minha conta")}</div>')
+
+
+def _form_conta(rotulo: str) -> str:
+    return f"""<form method="post" action="/conta" class="form-conferir" style="margin-top:6px">
+<input name="id" required maxlength="600" placeholder="O número depois de an_ num link seu (ou cole um link seu inteiro)">
+<button class="secundario">{html.escape(rotulo)}</button></form>"""
 
 
 def _quadro_api() -> str:
@@ -706,6 +788,7 @@ def _pagina(modo: str = "") -> str:
 {bloco2}
 <details class="extra"><summary>Mais opções e detalhes técnicos</summary>
 {'' if tem_cred else _quadro_api()}
+{_secao_conta()}
 {_secao_conferir(est)}
 {troca}
 <div>{''.join(outros)}</div>
@@ -756,6 +839,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] in ("/", "/index.html"):
             modo = "demo" if "modo=demo" in self.path else ("real" if "modo=real" in self.path else "")
             return self._responder(_pagina(modo).encode("utf-8"))
+        if self.path.split("?")[0] in ("/mensagem", "/mensagens-de-hoje"):  # 79a: texto so na hora de copiar
+            status, texto = _texto_para_copiar(self.path)
+            return self._responder(texto.encode("utf-8"), "text/plain; charset=utf-8", status)
         if self.path == "/vitrine/demo":  # 67a rodada: a demonstracao so na tela, com aviso e sem copiar
             self.send_response(303)
             self.send_header("Location", "/?modo=demo")
@@ -864,7 +950,9 @@ class _Handler(BaseHTTPRequestHandler):
             nome = " ".join(campos.get("nome", "").split())  # inteiro: o limite e checado, nunca cortado
             tag = campos.get("tag", "maternidade")
             tag = tag if len(tag) <= 40 else "maternidade"
-            if not links:
+            if not ler_conta(PASTA_DADOS):  # 79a: mensagem pronta so com a conta dela
+                aviso = "Antes de montar a mensagem, informe a sua conta de afiliado (campo no guia, acima)."
+            elif not links:
                 aviso = "Cole o link de afiliado (começa com https://s.shopee.com.br/…)."
             elif not preco or len(preco) > 20:
                 aviso = "Digite o preço que está na Shopee, por exemplo 29,90."
@@ -903,7 +991,10 @@ class _Handler(BaseHTTPRequestHandler):
             # (outra aba importou, avancou ou descartou) RECUSA - nunca monta sem conferir o produto esperado
             vinculado = "importacao" in campos or "leva" in campos
             esperados = _esperados_da_leva(campos.get("importacao"), campos.get("leva")) if vinculado else {}
-            if vinculado and esperados is None:
+            if modo == "postar" and not ler_conta(PASTA_DADOS):  # 79a: mensagem pronta so com a conta dela
+                aviso = ("Antes de montar as mensagens, informe a sua conta de afiliado (campo no guia, acima). "
+                         "\"Só anotar os preços\" funciona sem ela.")
+            elif vinculado and esperados is None:
                 aviso = ("Esta caixa veio de um arquivo da Shopee que mudou depois (outra aba importou, avançou ou "
                          "descartou). Recarregue a página e confira a caixa de novo.")
             elif len(texto) > TAM_LOTE:
@@ -954,6 +1045,22 @@ class _Handler(BaseHTTPRequestHandler):
             salvar_importacao(SAIDA, rel)
         self._voltar_para_postagem("")
 
+    def _conta(self):
+        """POST /conta: o ID de afiliado dela (so digitos, 'an_...' ou um link dela inteiro) vira
+        dados/conta.json. Valor estranho so avisa; nada e gravado."""
+        campos = self._ler_formulario()
+        valor = id_de_afiliado((campos or {}).get("id", ""))
+        if valor is None:
+            return self._voltar_para_postagem("Não reconheci o ID de afiliado: cole o número que vem depois de an_ "
+                                              "num link seu (só números), ou o link inteiro.")
+        with _trava:  # 78a rodada: na mesma trava do reservar - nunca no meio de uma montagem
+            rodando = _estado["rodando"] is not None
+            if not rodando:
+                salvar_conta(valor, PASTA_DADOS)
+        if rodando:
+            return self._voltar_para_postagem("Espere a ação que está rodando terminar e salve a conta de novo.")
+        self._voltar_para_postagem(f"Conta de afiliado salva: an_{valor}. Daqui em diante, só entram links dela.")
+
     def _importacao_proxima(self):
         campos = self._ler_formulario() or {}
         _marcar_importacao(campos.get("importacao"), campos.get("leva"), proxima=True)
@@ -992,6 +1099,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._importacao_proxima()
         if self.path == "/importar/limpar":
             return self._importacao_limpar()
+        if self.path == "/conta":
+            return self._conta()
         nome = self.path.rsplit("/", 1)[-1]
         if self.path.startswith("/executar/") and nome in COMANDOS:
             if reservar(nome):

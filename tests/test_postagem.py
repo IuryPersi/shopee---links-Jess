@@ -392,6 +392,8 @@ class TestComandoPostagem(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # 23/11: o comando anota o preco no banco - nos testes, NUNCA no dados/ de verdade
             antes, M.PASTA_SAIDA, dados_antes, M.PASTA_DADOS = M.PASTA_SAIDA, Path(tmp), M.PASTA_DADOS, Path(tmp)
+            # 30/11 (79a): montar exige a conta - a conta FICTICIA dos testes (a marcacao do abridor)
+            (Path(tmp) / "conta.json").write_text('{"id_afiliado": "10000000001"}', encoding="utf-8")
             try:
                 saida = io.StringIO()
                 with redirect_stdout(saida):
@@ -406,6 +408,9 @@ class TestComandoPostagem(unittest.TestCase):
         codigo, texto, dados = self.rodar(["--link", CURTO, "--preco", "39,90", "--confirmo", "nao-e-nbcal"])
         self.assertEqual(codigo, 0)
         self.assertIn("MENSAGEM PRONTA", texto)
+        # 78a rodada: fora de um terminal (como no painel), a mensagem copiavel nao vai para o registro
+        self.assertNotIn(dados["postagens"][0]["mensagem"], texto)
+        self.assertNotIn("Por R$", texto)
         self.assertEqual(dados["versao"], 2)
         self.assertTrue(dados["postagens"][0]["ok"])
 
@@ -423,7 +428,7 @@ class TestTelaPostagem(unittest.TestCase):
         cls.P = P
         cls.tmp = tempfile.TemporaryDirectory()
         cls.saida_antes, P.SAIDA = P.SAIDA, Path(cls.tmp.name)
-        cls.conta_antes, P.ler_conta = P.ler_conta, lambda: None  # nunca a conta real do dados/
+        cls.conta_antes, P.ler_conta = P.ler_conta, lambda *a: "10000000001"  # a conta FICTICIA dos testes, nunca a real
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), P._Handler)
         cls.porta = cls.srv.server_address[1]
         cls.porta_antes, P.PORTA = P.PORTA, cls.porta

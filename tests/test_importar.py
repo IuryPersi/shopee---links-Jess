@@ -252,6 +252,18 @@ class TestImportar(unittest.TestCase):
         self.assertEqual(texto_da_leva(aprovados, 0, CFG).splitlines(),
                          ["https://s.shopee.com.br/Rv2 29,90 Toalha de Banho"])
 
+    def test_link_longo_e_recusado_com_o_que_fazer(self):  # 30/11: so o link curto prova a marcacao
+        longo = "https://shopee.com.br/Toalha-de-Banho-i.55.1?utm_medium=affiliates&utm_source=an_10000000001"
+        texto = (f"Item Name,Price,Offer Link\nToalha de Banho Infantil,29.90,{longo}\n"
+                 "Toalha de Banho Capuz,29.90,https://s.shopee.com.br/Cu1\n")
+        rel = importar(texto, CFG)
+        self.assertEqual([a["link"] for a in rel["aprovados"]], ["https://s.shopee.com.br/Cu1"])
+        self.assertIn("link longo", rel["recusados"][0]["motivo"])
+        self.assertIn("LONGOS", rel["avisos"][0])
+        leva = texto_da_leva([{"link": longo, "preco": 29.9, "nome": "Toalha de Banho"},
+                              {"link": "https://shope.ee/Abc", "preco": 29.9, "nome": "Toalha de Banho"}], 0, CFG)
+        self.assertEqual(leva.splitlines(), ["https://shope.ee/Abc 29,90 Toalha de Banho"])
+
     def test_celula_do_link_so_com_o_link(self):  # 70a rodada: o exemplo do Codex
         for celula in ("https://s.shopee.com.br/Teste1 acompanha chupeta", "acompanha chupeta",
                        "https://s.shopee.com.br/Teste1.", "veja: https://s.shopee.com.br/Teste1"):
@@ -405,6 +417,42 @@ class TestConta(unittest.TestCase):
                             id_afiliado="10000000001")
         self.assertTrue(r["ok"], r["motivos"])
 
+    def test_id_de_afiliado_aceita_numero_an_ou_link(self):  # 30/11
+        from robo.config import id_de_afiliado
+        for texto, esperado in (("18000000001", "18000000001"), (" an_18000000001 ", "18000000001"),
+                                ("https://shopee.com.br/x-i.1.2?utm_medium=affiliates&utm_source=an_18000000001&x=1",
+                                 "18000000001"),
+                                ("https://shopee.com.br/x?utm_source=an_18000000001", "18000000001")):
+            self.assertEqual(id_de_afiliado(texto), esperado, texto)
+        for texto in ("", None, "abc", "an_", "an_abc", "1" * 21, "１２３", "18000000001 18000000002",
+                      "https://s.shopee.com.br/AbC123", "https://x?utm_source=an_1a",
+                      # 76a rodada: nada de fragmento, texto solto, host de fora ou parametro repetido
+                      "texto qualquer?utm_source=an_222", "https://exemplo.com/x?utm_source=an_222",
+                      "https://shopee.com.br/x#?utm_source=an_222",
+                      "https://shopee.com.br/x?utm_source=an_111&utm_source=an_222",
+                      "http://shopee.com.br/x?utm_source=an_222", "https://shopee.com.br/x?utm_source=an_",
+                      "https://shopee.com.br/x?utm_source=an_222 extra",
+                      # 77a rodada: o navegador le estes hosts como OUTRO site
+                      "https://example.com\\@shopee.com.br/?utm_source=an_222",
+                      "https://example.com@shopee.com.br/?utm_source=an_222",
+                      "https://shopee.com.br:8443/?utm_source=an_222",
+                      "https://shopee.com.br.example.com/?utm_source=an_222",
+                      "https://shopee.com.br/../x?utm_source=an_222"):
+            self.assertIsNone(id_de_afiliado(texto), texto)
+        # o exemplo do Codex: vale a consulta (an_111), nunca o fragmento (an_222)
+        self.assertEqual(id_de_afiliado("https://shopee.com.br/product/55/123?utm_medium=affiliates&utm_source=an_111"
+                                        "#?utm_source=an_222"), "111")
+        self.assertEqual(id_de_afiliado("https://shopee.com.br/x?utm_source=an_111#detalhes"), "111")
+
+    def test_salvar_conta(self):
+        from robo.config import salvar_conta
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(salvar_conta("an_18000000001", Path(tmp)), "18000000001")
+            self.assertEqual(ler_conta(Path(tmp)), "18000000001")
+            with self.assertRaises(ValueError):
+                salvar_conta("nada", Path(tmp))
+            self.assertEqual(ler_conta(Path(tmp)), "18000000001")  # o valor ruim nao apaga o certo
+
     def test_ler_conta(self):
         with tempfile.TemporaryDirectory() as tmp:
             pasta = Path(tmp)
@@ -436,6 +484,7 @@ class TestConta(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             antes = (M.PASTA_SAIDA, M.PASTA_DADOS)
             M.PASTA_SAIDA = M.PASTA_DADOS = Path(tmp)
+            (Path(tmp) / "conta.json").write_text('{"id_afiliado": "10000000001"}', encoding="utf-8")
             try:
                 with redirect_stdout(io.StringIO()):
                     codigo = M.cmd_lote(argv, abrir=abridor(mapa), pausa=0)
@@ -469,6 +518,32 @@ class TestConta(unittest.TestCase):
             codigo, dados, _ = self.rodar_lote(["--texto", f"{curto} 29,90", "--esperados", ruim], {curto: destino})
             self.assertEqual((codigo, dados), (1, None), ruim[:30])
 
+    def test_comandos_sem_conta_nao_montam(self):  # 79a rodada
+        import io
+        from contextlib import redirect_stdout
+        import robo.__main__ as M
+        curto = "https://s.shopee.com.br/AbC123"
+        destino = "https://shopee.com.br/Toalha-de-Banho-Infantil-i.55.456"
+        with tempfile.TemporaryDirectory() as tmp:  # sem conta.json
+            antes = (M.PASTA_SAIDA, M.PASTA_DADOS)
+            M.PASTA_SAIDA = M.PASTA_DADOS = Path(tmp)
+            try:
+                saida = io.StringIO()
+                with redirect_stdout(saida):
+                    c1 = M.cmd_postagem(["--link", curto, "--preco", "29,90", "--confirmo", "nao-e-nbcal"],
+                                        abrir=abridor({curto: destino}))
+                    c2 = M.cmd_lote(["--texto", f"{curto} 29,90", "--confirmo", "nao-e-nbcal"],
+                                    abrir=abridor({curto: destino}), pausa=0)
+                self.assertEqual((c1, c2), (1, 1))
+                self.assertIn("falta a sua conta", saida.getvalue())
+                self.assertFalse((Path(tmp) / "postagens.json").exists())
+                with redirect_stdout(io.StringIO()):  # anotar continua livre
+                    c3 = M.cmd_lote(["--texto", f"{curto} 29,90", "--modo", "anotar"],
+                                    abrir=abridor({curto: destino}), pausa=0)
+                self.assertEqual(c3, 0)
+            finally:
+                M.PASTA_SAIDA, M.PASTA_DADOS = antes
+
     def test_lote_usa_a_conta_de_dados(self):
         import io
         from contextlib import redirect_stdout
@@ -501,7 +576,7 @@ class TestTelaDoDiaADia(unittest.TestCase):
         cls.antes = (P.SAIDA, P.PORTA, P.ler_env, P.ler_conta)
         P.SAIDA = Path(cls.tmp.name)
         P.ler_env = lambda: {}  # sem credencial: o dia a dia de hoje
-        P.ler_conta = lambda: "10000000001"
+        P.ler_conta = lambda *a: "10000000001"
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), P._Handler)
         cls.porta = cls.srv.server_address[1]
         P.PORTA = cls.porta
@@ -679,6 +754,101 @@ class TestTelaDoDiaADia(unittest.TestCase):
         r.read()
         self.assertEqual((r.status, r.getheader("Location")), (303, "/?modo=demo"))
 
+    def test_salvar_a_conta_pela_tela(self):  # 30/11: sem editar arquivo a mao
+        antes = (self.P.ler_conta, self.P.PASTA_DADOS)
+        from robo.config import ler_conta as ler_conta_real
+        with tempfile.TemporaryDirectory() as dados:
+            self.P.ler_conta, self.P.PASTA_DADOS = ler_conta_real, Path(dados)
+            try:
+                pagina = self.P._pagina("")
+                self.assertIn("Falta dizer qual é a sua conta de afiliado", pagina)
+                self.assertIn('action="/conta"', pagina)
+                self.assertIn("não configurada", pagina.split('<details class="extra">')[1])
+                self.post("/conta", {"id": "nada a ver"})
+                self.assertIn("Não reconheci", self.P._estado["aviso_postagem"])
+                self.assertFalse((Path(dados) / "conta.json").exists())
+                status, _ = self.post("/conta", {"id": "an_18000000001"}, origem=False)
+                self.assertEqual(status, 403)
+                self.assertFalse((Path(dados) / "conta.json").exists())
+                link = "https://shopee.com.br/x-i.1.2?utm_medium=affiliates&utm_source=an_18000000001"
+                self.post("/conta", {"id": link})  # colou um link dela inteiro
+                self.assertIn("an_18000000001", self.P._estado["aviso_postagem"])
+                self.assertEqual(ler_conta_real(Path(dados)), "18000000001")
+                pagina = self.P._pagina("")
+                self.assertNotIn("Falta dizer qual é a sua conta", pagina)
+                self.assertIn("Conta de afiliado:</b> an_18000000001", pagina)
+                self.assertIn("Trocar a conta", pagina)
+            finally:
+                self.P.ler_conta, self.P.PASTA_DADOS = antes
+
+    def test_nao_troca_a_conta_no_meio_de_uma_montagem(self):  # 78a rodada
+        antes = (self.P.ler_conta, self.P.PASTA_DADOS)
+        from robo.config import ler_conta as ler_conta_real
+        with tempfile.TemporaryDirectory() as dados:
+            self.P.ler_conta, self.P.PASTA_DADOS = ler_conta_real, Path(dados)
+            try:
+                self.P._estado["rodando"] = "postagem"
+                self.post("/conta", {"id": "an_18000000001"})
+                self.assertIn("Espere a ação que está rodando", self.P._estado["aviso_postagem"])
+                self.assertFalse((Path(dados) / "conta.json").exists())
+                self.post("/conta", {"id": "an_18000000001"})  # terminou (post zera o 'rodando'): agora salva
+                self.assertEqual(ler_conta_real(Path(dados)), "18000000001")
+            finally:
+                self.P.ler_conta, self.P.PASTA_DADOS = antes
+
+    def pedir(self, caminho):
+        c = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=5)
+        c.request("GET", caminho)
+        r = c.getresponse()
+        return r.status, r.read().decode("utf-8")
+
+    def test_copiar_pede_o_texto_na_hora_e_confere_a_conta(self):  # 79a rodada: aba antiga nao copia
+        from datetime import datetime as dt
+        from robo.postagem import assinar
+        destino = "https://shopee.com.br/Almofada-de-Amamenta%C3%A7%C3%A3o-Macia-i.55.987654"
+        curto = "https://s.shopee.com.br/AbC123"
+        r = montar_postagem(curto, "54,90", CFG, abrir=abridor({curto: destino}), confirmado=True)
+        r["quando"], r["ordem"] = dt.now().isoformat(timespec="seconds"), time.time_ns()
+        assinar(r)
+        r2 = {**r, "ordem": r["ordem"] + 1}
+        assinar(r2)
+        (Path(self.tmp.name) / "postagens.json").write_text(json.dumps({"versao": 2, "postagens": [r2, r]}),
+                                                            encoding="utf-8")
+        pagina = self.P._pagina("")
+        self.assertNotIn("#publi", pagina)  # o texto copiavel nao fica na pagina
+        self.assertIn(f'data-pedir="/mensagem?a={r["assinatura"]}&amp;tipo=link"', pagina)
+        self.assertEqual(self.pedir(f"/mensagem?a={r['assinatura']}&tipo=link"), (200, r["mensagem"]))
+        self.assertEqual(self.pedir(f"/mensagem?a={r['assinatura']}&tipo=feed"), (200, r["mensagem_feed"]))
+        status, texto = self.pedir("/mensagens-de-hoje")
+        self.assertEqual((status, texto.count("#publi")), (200, 2))
+        for ruim in (f"/mensagem?a={r['assinatura']}&tipo=outro", "/mensagem?a=x&a=y&tipo=link", "/mensagem"):
+            self.assertEqual(self.pedir(ruim)[0], 400, ruim)
+        self.assertEqual(self.pedir("/mensagem?a=" + "0" * 64 + "&tipo=link")[0], 409)
+        antes = self.P.ler_conta
+        try:
+            self.P.ler_conta = lambda *a: "99999999999"  # outra aba trocou a conta
+            self.assertEqual(self.pedir(f"/mensagem?a={r['assinatura']}&tipo=link")[0], 409)
+            self.assertEqual(self.pedir("/mensagens-de-hoje")[0], 409)
+            self.P.ler_conta = lambda *a: None  # conta apagada: nada e liberado
+            self.assertEqual(self.pedir(f"/mensagem?a={r['assinatura']}&tipo=link")[0], 409)
+            secao = self.P._pagina("").split('id="postagem"')[1].split('id="conferir"')[0]
+            self.assertNotIn("Copiar mensagem</button>", secao)
+            self.assertIn("Informe a sua conta de afiliado", secao)
+        finally:
+            self.P.ler_conta = antes
+
+    def test_sem_conta_so_anota(self):  # 79a rodada: mensagem pronta so com a conta dela
+        antes = self.P.ler_conta
+        try:
+            self.P.ler_conta = lambda *a: None
+            self.post("/lote", {"lote": "https://s.shopee.com.br/AbC123 29,90", "modo": "postar"})
+            self.assertEqual(self.chamadas, [])
+            self.assertIn("informe a sua conta de afiliado", self.P._estado["aviso_postagem"])
+            self.post("/lote", {"lote": "https://s.shopee.com.br/AbC123 29,90", "modo": "anotar"})
+            self.assertEqual(len(self.chamadas), 1)  # anotar preco nao produz mensagem: segue livre
+        finally:
+            self.P.ler_conta = antes
+
     def test_tela_esconde_copiar_de_postagem_de_outra_conta(self):  # 71a rodada
         from datetime import datetime as dt
         from robo.postagem import assinar
@@ -695,7 +865,7 @@ class TestTelaDoDiaADia(unittest.TestCase):
         self.assertIn("Copiar mensagem</button>", secao)  # a conta da tela (an_10000000001) e a do link
         self.assertIn("mensagens de hoje", secao)
         antes = self.P.ler_conta
-        self.P.ler_conta = lambda: "99999999999"
+        self.P.ler_conta = lambda *a: "99999999999"
         try:
             secao = self.P._pagina("").split('id="postagem"')[1].split('id="conferir"')[0]
         finally:

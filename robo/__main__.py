@@ -229,6 +229,10 @@ def _argumentos(argv: list[str], nomes: tuple[str, ...]) -> dict | None:
     return vals
 
 
+_SEM_CONTA = ("NAO MONTEI: falta a sua conta de afiliado. Informe na tela (Montar postagens, campo do guia) ou "
+              "em dados/conta.json. O modo 'anotar' funciona sem ela.")
+
+
 def _gravar_postagens(novas: list[dict]):
     """Poe `novas` (na ordem em que foram feitas) no topo de saida/postagens.json, que a tela le."""
     import json
@@ -279,6 +283,9 @@ def cmd_postagem(argv: list[str], abrir=None) -> int:
     if not args or not args.get("link") or "preco" not in args:
         print("Uso: python -m robo postagem --link https://s.shopee.com.br/... --preco 29,90 [--nome NOME] [--tag maternidade]")
         return 1
+    if not ler_conta(PASTA_DADOS):  # 79a rodada: mensagem pronta so com a conta dela configurada
+        print(_SEM_CONTA)
+        return 1
     banco, anotacoes = _historico_anotado()
     try:
         agora = time.time()  # o MESMO instante calcula o "De" e grava a anotacao (63a rodada)
@@ -295,7 +302,13 @@ def cmd_postagem(argv: list[str], abrir=None) -> int:
         assinar(r)  # so a tela com a chave local aceita como pronta (data e ordem assinadas juntas)
     _gravar_postagens([r])
     if r["ok"]:
-        print("MENSAGEM PRONTA:\n" + r["mensagem"])
+        # 78a rodada: o texto da mensagem so vai para um terminal de verdade. Rodando pelo painel (saida
+        # redirecionada), o registro tecnico nunca guarda mensagem copiavel - ela vale so no cartao, que
+        # confere conta, assinatura e regras de novo a cada vez
+        if sys.stdout.isatty():
+            print("MENSAGEM PRONTA:\n" + r["mensagem"])
+        else:
+            print("MENSAGEM PRONTA: veja a lista do Montar postagens.")
         for aviso in r["avisos"]:
             print(f"ATENCAO: {aviso}")
         return 0
@@ -326,6 +339,9 @@ def cmd_lote(argv: list[str], abrir=None, pausa: float = 0.4) -> int:
     so_anotar = args.get("modo") == "anotar"
     cfg = ler_nicho()
     id_afiliado = ler_conta(PASTA_DADOS)
+    if not so_anotar and not id_afiliado:  # 79a rodada: mensagem pronta so com a conta dela configurada
+        print(_SEM_CONTA)
+        return 1
     print(f"{'Anotando o preco de' if so_anotar else 'Montando'} {len(itens)} produto(s)...", flush=True)
     resultados, seguidos, certos = [], 0, 0
     banco, anotacoes = _historico_anotado()

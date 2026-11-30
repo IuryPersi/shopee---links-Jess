@@ -118,6 +118,27 @@ an_ dela reconhecida). Celular: a tela cabe em 390 px.
 leitura é tolerante e mostra o que entendeu, e o que faltar vira aviso. O primeiro arquivo real
 dela confirma os nomes. Produto com variações de preço fica de fora da importação (monta à mão).
 
+## Pronto para rodar todo dia (30/11/2026) — rodadas 76 a 81
+
+Revisão do caminho do dia a dia para deixar o robô pronto e completo: link curto, conta
+informada pela tela, Python em outros computadores e guia de uma página (`GUIA_RAPIDO.md`).
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 76 | **REPROVADO** (1): extrair o ID de um link colado por expressão regular aceitava fragmento (`#…an_222`) e texto solto | o link é lido como endereço: consulta com um único `utm_source=an_<número>` |
+| 77 | **REPROVADO** (1): `https://example.com\@shopee.com.br/…` passava como Shopee | `endereco_seguro` (o mesmo dos links) antes de ler a consulta |
+| 78 | **REPROVADO** (1): trocar a conta no meio de uma montagem deixava a mensagem da conta anterior copiável no registro técnico | troca bloqueada com ação rodando; o texto da mensagem só vai para um terminal de verdade |
+| 79 | **REPROVADO** (2): sem conta, qualquer afiliado gerava mensagem; aba antiga copiava mensagem que deixou de valer | montar exige a conta (anotar continua livre); os botões pedem o texto ao robô no clique, que revalida assinatura, regras e conta |
+| 80 | **APROVADO COM RESSALVAS**, nenhum achado novo | — |
+| 81 | **APROVADO COM RESSALVAS** numa leitura nova e completa: nenhum novo defeito com caminho concreto | — |
+
+Também nesta etapa: **link longo** no arquivo da Shopee é recusado já na importação, com o que
+fazer (antes, um arquivo inteiro de links longos passaria e falharia todo na montagem);
+`PAINEL.bat`/`RODAR.bat` acham o Python 3.12 ou 3.11 (ou explicam como instalar). A suíte passa
+em 3.12 e 3.11. Na tela real (`PAINEL.bat` deste computador): modo manual, conta reconhecida,
+nenhum produto fictício. Num navegador real: o botão copia a mensagem certa, e a aba velha
+(depois de trocar a conta) não copia, avisa e recarrega.
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

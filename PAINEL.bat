@@ -4,5 +4,10 @@ rem Deixe esta janela aberta enquanto usa: fechar a janela desliga o painel.
 rem Se o painel ja estiver aberto, um segundo clique so abre o navegador nele (e esta janela fecha).
 cd /d "%~dp0"
 title Achadinhos - painel (deixe esta janela aberta)
-py -3.12 -m robo.painel --abrir
+call "%~dp0achar_python.bat"
+if not defined PY (
+  pause
+  exit /b 1
+)
+%PY% -m robo.painel --abrir
 if errorlevel 1 pause

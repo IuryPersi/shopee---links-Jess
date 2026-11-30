@@ -319,6 +319,7 @@ def importar(texto: str, cfg: dict) -> dict:
     vistos_links: set = set()
     vistos_itens: set = set()
     comissao_ambigua = False
+    links_longos = 0
     primeira = (cab + 2) if cab is not None else 1  # numero da linha no arquivo
 
     for n, linha in enumerate(dados, primeira):
@@ -359,6 +360,13 @@ def importar(texto: str, cfg: dict) -> dict:
         link = next(iter(links), "")
         if not link or not host_shopee(link):
             recusar("sem link da Shopee nesta linha")
+            continue
+        # 30/11: so link CURTO (s.shopee.com.br, shope.ee). O link longo ja traz a marcacao escrita no
+        # endereco, que o robo nao aceita como prova (39a rodada: marcacao escrita a mao parece igual) -
+        # todo link longo seria recusado na montagem; melhor avisar aqui, com o que fazer
+        if (urlsplit(link).hostname or "") not in _HOSTS_CURTOS:
+            links_longos += 1
+            recusar("link longo: na Shopee, escolha o link CURTO antes de clicar em Obter link")
             continue
         itens = {_item(v) for _, v in celulas("item")}
         if None in itens or len(itens) > 1:
@@ -455,6 +463,10 @@ def importar(texto: str, cfg: dict) -> dict:
     if comissao_ambigua:
         rel["avisos"].append("A comissão veio sem unidade (ex.: 0,1): não dá para saber se é 10% ou 0,1%, então "
                              "o robô não filtrou pela comissão. Confira no painel de afiliados.")
+    if links_longos:
+        rel["avisos"].insert(0, f"{links_longos} link(s) do arquivo são LONGOS (shopee.com.br/…). O robô só confere "
+                                "link CURTO (s.shopee.com.br/…): na Shopee, escolha o formato de link curto antes de "
+                                "clicar em Obter link e baixe o arquivo de novo.")
     rel["aprovados"].sort(key=lambda a: (-(a["vendas"] or 0), -(a["comissao"] or 0), a["linha"]))
     return rel
 
@@ -468,7 +480,8 @@ def texto_da_leva(aprovados: list, inicio: int, cfg: dict) -> str:
         if not isinstance(a, dict):
             continue
         link = a.get("link")
-        if not (isinstance(link, str) and links_do_texto(link, limite=2) == [link] and host_shopee(link)):
+        if not (isinstance(link, str) and links_do_texto(link, limite=2) == [link] and host_shopee(link)
+                and (urlsplit(link).hostname or "") in _HOSTS_CURTOS):
             continue
         textos = a.get("textos") if isinstance(a.get("textos"), list) else []
         nomes = [str(t) for t in textos] + [str(a.get(k)) for k in ("nome_original", "nome") if a.get(k) is not None]
