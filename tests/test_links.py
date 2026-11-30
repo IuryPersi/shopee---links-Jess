@@ -74,6 +74,16 @@ class TestConferirLink(unittest.TestCase):
         self.assertEqual(item_da_pagina("https://shopee.com.br/product/55/987654/"), 987654)
         self.assertEqual(item_da_pagina("https://shopee.com.br/universal-link/product/55/987654?x=1"), 987654)
         self.assertEqual(item_da_pagina("https://shopee.com.br/Kit-Potes-i.55.987654?sp=1"), 987654)
+        # 30/11/2026: o link curto do "Obter link" termina em /opaanlp/<loja>/<item> (so o caminho exato)
+        self.assertEqual(item_da_pagina("https://shopee.com.br/opaanlp/55/987654"), 987654)
+        self.assertEqual(item_da_pagina("https://shopee.com.br/opaanlp/55/987654/?utm_source=an_1"), 987654)
+        for caminho in ("/opaanlp/55", "/opaanlp/987654", "/opaanlp/55/987654/extra", "/x/opaanlp/55/987654",
+                        "/opaanlpx/55/987654", "/OPAANLP/55/987654", "/opaanlp//55/987654", "/opaanlp/55/987654/1",
+                        # sugestao da 82a rodada: escapes e ID zero tambem no opaanlp
+                        "/opaanlp/55%2F987654", "/opaanlp%2F55/987654", "/opaanlp/0/987654", "/opaanlp/55/0"):
+            self.assertIsNone(item_da_pagina("https://shopee.com.br" + caminho), caminho)
+        self.assertEqual(item_da_pagina("https://shopee.com.br/opaanlp/55/" + "9" * 20), int("9" * 20))  # limite
+        self.assertIsNone(item_da_pagina("https://shopee.com.br/opaanlp/55/" + "9" * 21))
         # 34a rodada: parametro na consulta nao prova pagina de produto
         self.assertIsNone(item_da_pagina("https://shopee.com.br/universal-link?itemid=987654&shopid=55"))
         self.assertIsNone(item_da_pagina("https://shopee.com.br/buyer/login?itemid=987654"))
@@ -85,6 +95,8 @@ class TestConferirLink(unittest.TestCase):
         for estranho in ("²", "٩٨٧٦٥٤", "0987654", "9" * 4301, "%C2%B2"):
             self.assertIsNone(item_da_pagina(f"https://shopee.com.br/product/55/{estranho}"), estranho[:12])
             self.assertIsNone(item_da_pagina(f"https://shopee.com.br/Kit-i.55.{estranho}"), estranho[:12])
+            self.assertIsNone(item_da_pagina(f"https://shopee.com.br/opaanlp/55/{estranho}"), estranho[:12])
+            self.assertIsNone(item_da_pagina(f"https://shopee.com.br/opaanlp/{estranho}/987654"), estranho[:12])
 
     # ---- 34a rodada do Codex ----
     def test_vale_a_pagina_final_nao_um_endereco_do_meio(self):

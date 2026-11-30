@@ -66,6 +66,31 @@ class TestMontar(unittest.TestCase):
         self.assertIn("🔗 Link nos stories", r["mensagem_feed"])
         self.assertNotIn(CURTO, r["mensagem_feed"])
 
+    def test_link_que_termina_no_opaanlp_pede_o_nome_e_monta(self):  # 30/11/2026: o formato real de hoje
+        opaanlp = "https://shopee.com.br/opaanlp/55/987654"
+        r = montar_postagem(CURTO, "39,90", CFG, abrir=abridor(opaanlp), confirmado=True, id_afiliado="10000000001")
+        self.assertFalse(r["ok"])  # o endereco nao traz o nome: a pessoa digita
+        self.assertTrue(any(m.startswith("Nome:") for m in r["motivos"]), r["motivos"])
+        r = montar_postagem(CURTO, "39,90", CFG, nome_digitado="Almofada de Amamentação", abrir=abridor(opaanlp),
+                            confirmado=True, id_afiliado="10000000001")
+        self.assertTrue(r["ok"], r["motivos"])
+        self.assertEqual((r["item"], r["afiliado"], r["nome"]), (987654, "an_10000000001", "Almofada de Amamentação"))
+        self.assertEqual(r["mensagem"].splitlines()[2], "Por R$ 39,90")
+        # sem nome no endereco, o nome digitado continua passando pelo bloqueio NBCAL
+        r = montar_postagem(CURTO, "39,90", CFG, nome_digitado="Kit Mamadeira Anticólica", abrir=abridor(opaanlp),
+                            confirmado=True, id_afiliado="10000000001")
+        self.assertFalse(r["ok"])
+        self.assertTrue(any(m.startswith("Produto:") for m in r["motivos"]), r["motivos"])
+        # e o link de OUTRA conta continua recusado
+        r = montar_postagem(CURTO, "39,90", CFG, nome_digitado="Almofada de Amamentação", abrir=abridor(opaanlp),
+                            confirmado=True, id_afiliado="10000000002")
+        self.assertFalse(r["ok"])
+        # sugestao da 82a rodada: sem a confirmacao humana (NBCAL), nao monta
+        r = montar_postagem(CURTO, "39,90", CFG, nome_digitado="Almofada de Amamentação", abrir=abridor(opaanlp),
+                            id_afiliado="10000000001")
+        self.assertFalse(r["ok"])
+        self.assertTrue(any(m.startswith("Confirmação:") for m in r["motivos"]), r["motivos"])
+
     def test_nbcal_barra_pelo_nome_do_endereco_e_pelo_digitado(self):
         r = montar_postagem(CURTO, "29,90", CFG, abrir=abridor(MAMADEIRA))
         self.assertFalse(r["ok"])

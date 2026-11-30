@@ -59,6 +59,8 @@ class TestPaginaDoProduto(unittest.TestCase):
         self.assertEqual(nome_da_pagina(SLUG), "Garrafa Térmica Inox 1L")
         self.assertEqual(produto_da_pagina("https://shopee.com.br/product/55/987654"), (55, 987654))
         self.assertIsNone(nome_da_pagina("https://shopee.com.br/product/55/987654"))
+        self.assertEqual(produto_da_pagina("https://shopee.com.br/opaanlp/55/987654"), (55, 987654))  # 30/11/2026
+        self.assertIsNone(nome_da_pagina("https://shopee.com.br/opaanlp/55/987654"))
         self.assertIsNone(produto_da_pagina("https://shopee.com.br/m/vem-ai-dia-de-cupons"))
 
     def test_nome_sem_caractere_de_controle_e_curto(self):
@@ -89,6 +91,31 @@ class TestExaminarLink(unittest.TestCase):
         self.assertIn("Toque em Abrir para ver se é o produto certo e se está à venda.", texto)
         self.assertEqual(r["trilha"], [f"301 s.shopee.com.br/AbC123", "200 shopee.com.br/Garrafa-T%C3%A9rmica-Inox-1L-i.55.987654"])
         self.assertNotIn("utm", json.dumps(r["trilha"]))  # a trilha nao leva os parametros
+
+    def test_link_curto_do_obter_link_que_termina_no_opaanlp(self):  # 30/11/2026: o formato real de hoje
+        final = "https://shopee.com.br/opaanlp/55/987654" + MARCA
+        r = examinar_link(CURTO, abrir=abridor({CURTO: (302, final), final: (200, None)}))
+        self.assertEqual((r["estado"], r["loja"], r["item"], r["afiliado"], r["nome"]),
+                         ("produto", 55, 987654, "an_10000000001", None))
+        self.assertEqual(nivel_do_exame(r), "ok")
+        self.assertIn("A Shopee leva este link ao endereço do produto 987654 (loja 55) e põe a marcação de "
+                      "afiliado an_10000000001.", texto_do_exame(r))
+        # so o caminho exato: um segmento a mais nao e a pagina do produto
+        outro = "https://shopee.com.br/opaanlp/55/987654/extra" + MARCA
+        r = examinar_link(CURTO, abrir=abridor({CURTO: (302, outro), outro: (200, None)}))
+        self.assertEqual((r["estado"], r["item"], nivel_do_exame(r)), ("outra_pagina", None, "aviso"))
+        # sugestoes da 82a rodada: item esperado diferente = outro produto; marcacao escrita no link colado = sem OK
+        import robo.__main__ as M
+        from robo.links import conferir_link
+        certo = examinar_link(CURTO, abrir=abridor({CURTO: (302, final), final: (200, None)}))
+        self.assertIsNone(M._outro_produto(certo, 987654))
+        self.assertIn("leva a outro produto (ID 987654)", M._outro_produto(certo, 111)["motivos"][0])
+        estado, detalhe = conferir_link(CURTO, 111, abrir=abridor({CURTO: (302, final), final: (200, None)}))
+        self.assertEqual(estado, "quebrado")
+        self.assertIn("OUTRO produto", detalhe)
+        r = examinar_link(final, abrir=abridor({final: (200, None)}))
+        self.assertEqual((r["estado"], r["afiliado"], r["marca_escrita"], nivel_do_exame(r)),
+                         ("produto", None, True, "aviso"))
 
     def test_nenhum_texto_afirma_o_que_nao_foi_medido(self):  # 39a rodada
         proibidas = ("rende comissão", "é o seu", "produto confirmado", "existe", "Abre “")

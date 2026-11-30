@@ -139,6 +139,21 @@ em 3.12 e 3.11. Na tela real (`PAINEL.bat` deste computador): modo manual, conta
 nenhum produto fictício. Num navegador real: o botão copia a mensagem certa, e a aba velha
 (depois de trocar a conta) não copia, avisa e recarrega.
 
+## Primeiro uso real: formato novo do link curto (30/11/2026) — rodada 82
+
+O dono pediu que os links fossem gerados por nós, não pela afiliada. Com o OK dele, os 10 primeiros
+(5 de enxoval de bebê, 5 de maternidade) foram gerados no painel de afiliados **dela** (Oferta de
+produto → Obter link), escolhidos por nota 4,8+, vendas, faixa de preço e comissão. O robô recusou
+**todos**: o link curto passou a terminar em `https://shopee.com.br/opaanlp/<loja>/<item>` (com a
+marcação de afiliado certa), um endereço que ele não conhecia. Num navegador real, essa página vai
+sozinha para `/product/<loja>/<item>` do mesmo produto. Mudou: `/opaanlp/<loja>/<item>` é o terceiro
+formato de página de produto, com as mesmas regras (só o caminho, IDs exatos). Depois do conserto, os
+10 montaram, cada um com o ID do produto escolhido (`--esperados`) e a marcação da conta dela.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 82 | **APROVADO**: nenhum defeito nem trava enfraquecida; sugeriu casos de teste a mais para o formato novo (escapes, ID zero, limite de 20 dígitos, item esperado diferente, marcação escrita no link colado, sem a confirmação) | os casos sugeridos viraram teste |
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:
@@ -155,10 +170,11 @@ API da Shopee (`open-api.affiliate.shopee.com.br/graphql`): com credencial falsa
 respondeu o erro 10035 ("sem acesso"), o que confirma o endereço, o formato da
 assinatura e a leitura dos erros.
 
-**Ainda não validado:** produtos reais e link de afiliado de produto da conta
-dela. Isso depende da liberação da Open API. O primeiro "Testar conexão" faz
-essa prova: busca 3 produtos, gera 1 link de afiliado e confere se ele abre a
-página do produto; só diz **TUDO CERTO** se abrir.
+**Validado em 30/11/2026 (modo manual):** 10 links de afiliado de produto da conta
+dela, gerados no painel de afiliados, levam ao produto certo com a marcação dela
+(ver a rodada 82). **Ainda não validado:** a Open API, que segue sem liberação. O
+primeiro "Testar conexão" faz essa prova: busca 3 produtos, gera 1 link de afiliado
+e confere se ele abre a página do produto; só diz **TUDO CERTO** se abrir.
 
 ## Lição registrada
 
@@ -190,3 +206,8 @@ isolados.
 - **Forma de endereço estranha = quebrado:** se a Shopee um dia redirecionar com
   uma forma fora das duas aceitas, os links somem da tela em vez de ganhar selo.
   O "Testar conexão" mostra isso no passo 6, com o caminho do link.
+- **Página de produto em formato novo = sem selo:** o selo vale para três formatos
+  de página de produto (`/product/<loja>/<item>`, `…-i.<loja>.<item>` e, desde
+  30/11/2026, `/opaanlp/<loja>/<item>`). Se a Shopee levar o link a outro formato,
+  ele fica sem selo e o robô não monta a mensagem; o "Montar postagens" diz em que
+  endereço o link chegou. Foi assim que o `/opaanlp/` apareceu.

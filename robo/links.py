@@ -3,7 +3,8 @@
 Segue os redirecionamentos do link curto (s.shopee.com.br/...) ate a pagina final. O que vale e
 a pagina onde a pessoa CHEGA (34a rodada do Codex), nao um endereco do meio do caminho:
   ok           - a pagina final abriu (2xx) e e a pagina de produto da Shopee com EXATAMENTE o ID
-                 do item no caminho (/product/<loja>/<item> ou ...-i.<loja>.<item>): ganha o selo
+                 do item no caminho (/product/<loja>/<item>, ...-i.<loja>.<item> ou
+                 /opaanlp/<loja>/<item>): ganha o selo
   ok_sem_id    - abriu (2xx) na Shopee, mas a pagina final nao e a do produto (login, anti-robo,
                  inicio...): vai para a tela, SEM o selo
   quebrado     - 404/410, pagina de erro, pagina de OUTRO produto, saiu da Shopee, deixou o HTTPS,
@@ -20,6 +21,11 @@ Teste REAL de 19/10/2026: link curto inexistente NAO da 404 - vai (301) para
 https://shope.ee/error_page, que responde 200; e QUALQUER pagina de produto responde 200 a um robo
 (e um app de pagina unica), ate a de um produto que nao existe. Por isso o selo afirma so que o link
 leva a pagina do produto certo; que o produto existe quem garante e a API, consultada na mesma rodada.
+
+Teste REAL de 30/11/2026: o link curto do "Obter link" (painel de afiliados, Oferta de produto) termina
+em https://shopee.com.br/opaanlp/<loja>/<item>?...utm_medium=affiliates&utm_source=an_<ID>..., e no
+navegador essa pagina vai sozinha (JavaScript) para /product/<loja>/<item> do MESMO produto. Por isso
+/opaanlp/<loja>/<item> tambem e endereco de produto (com as mesmas regras: so o caminho, IDs exatos).
 """
 from __future__ import annotations
 
@@ -44,7 +50,8 @@ _ID = r"([1-9][0-9]{0,19})"
 # (um servidor que decodificasse esses formaria outro caminho)
 _NOME = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?!2[Ff]|5[Cc]|00)[0-9A-Fa-f]{2})+"
 _PAGINA_PRODUTO = (re.compile(rf"/(?:universal-link/)?product/{_ID}/{_ID}/?", re.ASCII),
-                   re.compile(rf"/{_NOME}-i\.{_ID}\.{_ID}/?", re.ASCII))
+                   re.compile(rf"/{_NOME}-i\.{_ID}\.{_ID}/?", re.ASCII),
+                   re.compile(rf"/opaanlp/{_ID}/{_ID}/?", re.ASCII))  # 30/11/2026: destino do link curto
 _NOME_NO_CAMINHO = re.compile(rf"/({_NOME})-i\.{_ID}\.{_ID}/?", re.ASCII)
 _SEGURO_NA_URL = b":/?#[]@!$&'()*+,;=%-._~"
 # marcacao que a Shopee poe no link de afiliado (medido em 19/10 num link curto real):
@@ -99,8 +106,9 @@ def pagina_de_erro(url: str) -> bool:
 
 
 def produto_da_pagina(url: str) -> tuple[int, int] | None:
-    """(loja, item) EXATOS quando o endereco E a pagina de um produto da Shopee: /product/<loja>/<item>
-    ou /<nome>-i.<loja>.<item>. Parametro ?itemid= nao conta (34a rodada: /buyer/login?itemid=...)."""
+    """(loja, item) EXATOS quando o endereco E a pagina de um produto da Shopee: /product/<loja>/<item>,
+    /<nome>-i.<loja>.<item> ou /opaanlp/<loja>/<item> (30/11/2026). Parametro ?itemid= nao conta (34a
+    rodada: /buyer/login?itemid=...)."""
     if not _ascii_visivel(url):
         return None
     p = _partes(url)
