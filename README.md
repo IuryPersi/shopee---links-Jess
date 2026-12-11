@@ -269,6 +269,37 @@ Também ficam de fora:
 
 Antes de gerar o link, o robô reconfere o preço na Shopee.
 
+## Termômetro de tendência
+
+O que mais vende não é o mesmo que o que está subindo agora. O robô guarda uma
+**foto por dia** das vendas de cada produto acompanhado e compara:
+
+- **parte do último mês:** vendas do último mês ÷ vendas totais. Parte alta
+  indica produto novo ou acelerando;
+- **1, 7 e 30 dias antes:** vendas do mês, vendas totais e avaliações por dia;
+- **rótulo:**
+  - **em alta:** vendas do mês 20% ou mais acima da foto de 7 dias antes;
+  - **caindo:** 20% ou mais abaixo;
+  - **estável:** entre um e outro;
+  - **em alta (só pela parte do mês):** ainda sem a foto de 7 dias, mas com 40% ou mais
+    das vendas no último mês;
+  - **sem histórico:** nenhum dos casos acima.
+
+Sem a API, os números vêm do painel de afiliados em faixas ("8 mil+"). O robô
+guarda o piso de cada faixa, então tudo é aproximado e só compara o que foi
+anotado; nada é estimado. Anotar não abre link nenhum, então não vira clique
+no relatório dela.
+
+```
+py -3.12 -m robo tendencia --texto "item=ID mes=8mil+ total=10mil+ nota=4,9 avaliacoes=1,2mil"
+py -3.12 -m robo tendencia               (relatório: do mais em alta ao que está caindo)
+py -3.12 -m robo tendencia --itens ID,ID (só esses)
+```
+
+Uma linha por produto. `mes` são as vendas do último mês (cartão da busca),
+`total` as vendas totais (detalhe da oferta). Anotar de novo no mesmo dia troca
+a foto do dia.
+
 ## O nome do produto na mensagem
 
 O título do vendedor vem cheio de "70% OFF", "frete grátis" e números. O nome
@@ -310,7 +341,7 @@ filtros e bloqueios.
 py -3.12 -m unittest discover -s tests
 ```
 
-Os 363 testes rodam sem internet. No computador de desenvolvimento, um gancho
+Os 382 testes rodam sem internet. No computador de desenvolvimento, um gancho
 `pre-commit` roda a suíte e barra commit com teste falhando. O histórico da auditoria externa
 (Codex), a validação real na Shopee e os riscos aceitos estão em
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).

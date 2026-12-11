@@ -9,6 +9,9 @@
                                 produto achado a mao (link conferido + NBCAL); sem API, sem .env
     python -m robo lote --texto "LINK PRECO [NOME]..." [--modo postar|anotar]   varios produtos
                                 de uma vez (ate 10, um por linha); 'anotar' so guarda o preco de hoje
+    python -m robo tendencia --texto "item=ID mes=8mil+ total=10mil+ [nota=4,9] [avaliacoes=1,2mil]..."
+                                anota a FOTO DE HOJE das vendas (uma linha por produto, sem abrir link)
+    python -m robo tendencia [--itens ID,ID]   termometro: o que esta em alta, estavel ou caindo
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ import copy
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from .banco import Banco, RodadaEmAndamento, Trava
@@ -443,6 +446,60 @@ def _so_anotar(item: dict, exame: dict, cfg: dict, anotacoes, banco: Banco, agor
             "nome": nome, "historico": historico, "motivos": []}
 
 
+_USO_TENDENCIA = ('Uso: python -m robo tendencia --texto "item=ID mes=8mil+ total=10mil+ [nota=4,9] '
+                  '[avaliacoes=1,2mil]"  (uma linha por produto)\n'
+                  '     python -m robo tendencia [--itens ID,ID]   (relatorio do termometro)')
+
+
+def cmd_tendencia(argv: list[str], agora: float | None = None) -> int:
+    """Termometro de tendencia (11/12/2026). Com --texto: anota a FOTO DE HOJE das vendas de cada produto (uma por
+    dia; anotar de novo no mesmo dia troca). Sem --texto: relatorio, do mais em alta ao que esta caindo.
+    Nao abre link nenhum (nao vira clique no relatorio dela). Saida: 0 ok | 1 nada anotado ou uso errado."""
+    from . import tendencia as T
+    args = _argumentos(argv, ("texto", "itens"))
+    if args is None or ("texto" in args and "itens" in args):
+        print(_USO_TENDENCIA)
+        return 1
+    itens = None
+    if "itens" in args:
+        partes = [p.strip() for p in args["itens"].split(",")]
+        # 86a rodada (Codex): ID alem do inteiro do SQLite quebrava a consulta
+        if not partes or len(partes) > T.MAX_LINHAS or not all(T._ID.fullmatch(p) and T.item_valido(int(p))
+                                                                for p in partes):
+            print(_USO_TENDENCIA)
+            return 1
+        itens = [int(p) for p in partes]
+    if "texto" in args and (len(args["texto"]) > T.TAM_TEXTO or not args["texto"].strip()):
+        print(_USO_TENDENCIA)
+        return 1
+    agora = time.time() if agora is None else agora
+    hoje = date.fromtimestamp(agora)
+    banco = Banco(PASTA_DADOS / "robo.db")
+    try:
+        if "texto" not in args:
+            print(T.relatorio(banco, itens, hoje=hoje))
+            return 0
+        linhas = [ln for ln in args["texto"].splitlines() if ln.strip()]
+        if len(linhas) > T.MAX_LINHAS:
+            print(f"NAO ANOTEI: mais de {T.MAX_LINHAS} linhas; mande em partes.")
+            return 1
+        certos = 0
+        for i, linha in enumerate(linhas, 1):
+            d = T.ler_linha(linha)
+            if d["erro"]:
+                print(f"[{i}] X  {d['erro']}")
+                continue
+            banco.anotar_vendas(d["item"], hoje.isoformat(), agora, d["vendas_mes"], d["vendas_total"],
+                                d["avaliacoes"], d["nota"], commit=False)
+            certos += 1
+            print(f"[{i}] OK {d['item']}")
+        banco.commit()
+        print(f"Pronto: {certos} de {len(linhas)} foto(s) de {hoje:%d/%m/%Y} anotada(s).")
+        return 0 if certos else 1
+    finally:
+        banco.fechar()
+
+
 def cmd_resumo() -> int:
     caminho = PASTA_DADOS / "robo.db"
     if not caminho.exists():
@@ -470,6 +527,8 @@ def main(argv: list[str]) -> int:
         return cmd_postagem(argv[1:])
     if cmd == "lote":
         return cmd_lote(argv[1:])
+    if cmd == "tendencia":
+        return cmd_tendencia(argv[1:])
     comandos = {"rodar": cmd_rodar, "diagnostico": cmd_diagnostico, "demo": cmd_demo, "resumo": cmd_resumo}
     if cmd not in comandos:
         print(__doc__)

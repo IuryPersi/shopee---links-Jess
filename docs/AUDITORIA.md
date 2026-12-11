@@ -173,6 +173,23 @@ Mudou:
 | 84 | **REPROVADO**: separador numa ponta ainda escapava ("/louca", "louca-", "/cortes/" contavam como uma parte só), e o teste de propriedade tinha a mesma lacuna | qualquer hífen ou barra no token tira a palavra de duplo sentido; o teste de propriedade exige direto que ela saia sem hífen nem barra |
 | 85 | **APROVADO**: sem achados; os escapes das rodadas 83 e 84 estão fechados e cobertos por teste, sem regressão nos compostos comuns nem na garantia de pertença | — |
 
+## Termômetro de tendência (11/12/2026) — rodadas 86 e 87
+
+A dona do perfil pediu que o robô passe a achar o que está subindo agora, e não só o que já vendeu muito. Ficou
+assim:
+- **Foto diária:** o robô guarda uma foto por dia das vendas de cada produto acompanhado, numa tabela nova
+  (`vendas_anotadas`): vendas do último mês, vendas totais, avaliações e nota.
+- **Comando `tendencia`:** anota a foto de hoje e mostra um relatório. O relatório traz a parte das vendas que
+  caiu no último mês, a comparação com 1, 7 e 30 dias antes e um rótulo: em alta, estável, caindo, em alta (só
+  pela parte do mês) ou sem histórico.
+- **Números aproximados:** sem a API, o painel de afiliados mostra faixas ("8 mil+"), e o robô guarda o piso de
+  cada uma. Nada é estimado nem tirado de fora, e anotar não abre link.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 86 | **REPROVADO** com 4 achados médios e 1 baixo: `--itens` aceitava ID além do inteiro do SQLite (quebrava a consulta); Unicode virava número pela normalização ("８mil", "²mil"); o relatório dizia "7 dias" quando a foto comparada era de 12; a evolução das vendas totais não aparecia; "mes=8 mil+" (com espaço) era recusado | ID conferido com `item_valido`; o texto original só pode ter algarismos e letras ASCII (e o til de milhão), conferido antes de normalizar; o relatório mostra a data e os dias reais e o total; a linha é lida por "chave=valor até a próxima chave"; testes de cada caso |
+| 87 | **APROVADO**: os cinco achados da 86 resolvidos, sem efeito colateral; sugeriu testar chave repetida com outra caixa, lixo entre dois campos e "=" depois de um valor | os casos sugeridos viraram teste |
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:
