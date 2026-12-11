@@ -190,6 +190,27 @@ assim:
 | 86 | **REPROVADO** com 4 achados médios e 1 baixo: `--itens` aceitava ID além do inteiro do SQLite (quebrava a consulta); Unicode virava número pela normalização ("８mil", "²mil"); o relatório dizia "7 dias" quando a foto comparada era de 12; a evolução das vendas totais não aparecia; "mes=8 mil+" (com espaço) era recusado | ID conferido com `item_valido`; o texto original só pode ter algarismos e letras ASCII (e o til de milhão), conferido antes de normalizar; o relatório mostra a data e os dias reais e o total; a linha é lida por "chave=valor até a próxima chave"; testes de cada caso |
 | 87 | **APROVADO**: os cinco achados da 86 resolvidos, sem efeito colateral; sugeriu testar chave repetida com outra caixa, lixo entre dois campos e "=" depois de um valor | os casos sugeridos viraram teste |
 
+## Preço corrigido troca a mensagem antiga (11/12/2026) — rodadas 88 e 89
+
+Num uso real, uma mensagem saiu com o preço de outra opção do mesmo anúncio. Montar o produto de novo com o
+preço certo não bastava: a mensagem errada continuava no painel, e o botão **Copiar as N mensagens de hoje**
+levava as duas.
+
+Agora, de cada produto, manda a mensagem **mais nova** (pela ordem assinada, não pela posição no arquivo):
+- sai a antiga que diz **outra coisa** (preço, "De" ou nome), de hoje ou de outro dia, com qualquer link;
+- sai a antiga com o **mesmo link** de uma mais nova (foi refeita);
+- quando a **única diferença é o link**, as duas valem (um link para cada canal);
+- só uma mensagem pronta e conferida troca outra. Registro alterado, de outra conta, que falhou ou que só
+  anotou o preço não tira nenhuma.
+
+A antiga fica no painel como "Trocada pela mensagem de…", sem botão de copiar. Se as duas são do mesmo dia e o
+preço mudou, o cartão lembra de corrigir o que já foi postado. Uma aba antiga também não copia mais a errada.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 88 | **APROVADO COM RESSALVAS**: nenhuma regressão na regra nova. Um `postagens.json` estragado (número ou texto no lugar de lista) derrubava a página e os botões de copiar, e isso já era assim antes; faltavam testes de registros antigos entre si, de empate na ordem e de produto sem ID | campo que não é lista vira lista vazia na tela e na gravação (a leva nova não se perde); testes de cada caso; um ID de produto grande demais para o banco continua identificando o produto |
+| 89 | **APROVADO COM RESSALVAS**: as duas ressalvas da 88 resolvidas, sem regressão na troca. Um caso antigo a mais no arquivo estragado: meio caractere (`"\ud800"`), que o UTF-8 recusa, derrubava a página e a gravação | a tela e a gravação trocam esse caractere por "?"; teste dos dois casos |
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

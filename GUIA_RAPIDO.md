@@ -24,6 +24,9 @@ liberar a API da conta.
 6. **Poste:** em cada resultado com ✓, **Copiar mensagem**. Com duas ou mais,
    **Copiar as N mensagens de hoje** copia todas.
 
+**Errou o preço?** Monte o produto de novo com o preço certo: a mensagem nova troca a
+antiga, e só ela pode ser copiada.
+
 **Postar pelo celular:** cole as mensagens numa conversa sua no WhatsApp Web (ou
 Telegram) e, no celular, copie de lá. No Instagram, marque **"parceria paga"**.
 Antes de postar, confira o preço no app: pode ter mudado.
@@ -61,6 +64,7 @@ https://s.shopee.com.br/AbC123 29,90
 | "é de outra conta de afiliado" | Gere o link na sua conta e monte de novo. |
 | "Recarregue a página" | O arquivo mudou em outra aba: aperte F5 e confira a caixa. |
 | "Falta dizer qual é a sua conta" / "informe a sua conta" | Cole um link seu (ou o número depois de `an_`) no campo do guia e salve. Sem isso o robô só anota preços. |
+| "Trocada pela mensagem de…" | Você montou esse produto de novo: vale a mais nova. Se já postou a antiga com o preço errado, corrija o post. |
 | "Esta mensagem não vale mais" | A página recarrega sozinha: monte de novo se for preciso. |
 
 Se algo travar, feche a janela preta e abra o `PAINEL.bat` de novo.

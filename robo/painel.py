@@ -298,7 +298,12 @@ def _ler_postagens() -> list[dict]:
         return []
     if not isinstance(dados, dict) or dados.get("versao") != VERSAO_POSTAGEM:
         return []
-    return [p for p in (dados.get("postagens") or []) if isinstance(p, dict)][:MAX_POSTAGENS]
+    return [p for p in _lista(dados.get("postagens")) if isinstance(p, dict)][:MAX_POSTAGENS]
+
+
+def _lista(valor) -> list:
+    """88a rodada: campo que devia ser lista, num arquivo estragado, vira lista vazia (a tela nao cai)."""
+    return valor if isinstance(valor, list) else []
 
 
 _ROTULOS_COLUNA = {"link": "link", "preco": "preço", "preco_max": "preço máximo", "nome": "nome", "vendas": "vendas",
@@ -321,10 +326,33 @@ def _entra_na_lista_do_dia(p: dict, hoje) -> bool:
         return False
 
 
+def _trocadas(prontas: list[dict]) -> dict[int, dict]:
+    """{id(mensagem antiga): a mais nova do mesmo produto}. 88a rodada: montar o produto de novo para corrigir o
+    preco deixava a mensagem errada valendo, junto com a certa, na copia do dia. De cada produto manda a mais nova:
+    sai a antiga que diz OUTRA coisa (preco, "De" ou nome) e a que tem o MESMO link de uma mais nova (foi refeita).
+    So quando a unica diferenca e o link as duas valem (um link para cada canal). `prontas` = so as que conferem
+    agora (registro_confiavel): registro alterado, de outra conta, so anotado ou que falhou nunca tira uma boa."""
+    def ordem(p: dict) -> int:  # a assinada; as de antes da 62a rodada nao tem e contam como as mais antigas
+        assinada = "ordem" in (p.get("assinados") or []) and isinstance(p.get("ordem"), int)
+        return p["ordem"] if assinada else -1
+    novas: dict = {}
+    links: set = set()
+    trocadas: dict[int, dict] = {}
+    for p in sorted(prontas, key=ordem, reverse=True):  # empate (sem ordem): a do arquivo, que e da nova para a velha
+        produto = p["item"] if isinstance(p.get("item"), int) else p.get("link")  # sem ID: o link diz qual e
+        nova = novas.setdefault(produto, p)
+        mesmo_texto = p.get("mensagem_feed") == nova.get("mensagem_feed")  # a do feed e a mensagem sem o link
+        if nova is not p and (not mesmo_texto or (produto, p.get("link")) in links):
+            trocadas[id(p)] = nova
+        links.add((produto, p.get("link")))
+    return trocadas
+
+
 def _postagens_liberadas() -> list[dict]:
-    """As postagens que PODEM ser copiadas AGORA: conta configurada e registro que confere de novo (assinatura,
-    regras de hoje, conta atual). Usada pelos botoes de copiar a cada clique (79a rodada: uma aba antiga nunca
-    copia o que deixou de valer - o texto nao fica na pagina)."""
+    """As postagens que PODEM ser copiadas AGORA: conta configurada, registro que confere de novo (assinatura,
+    regras de hoje, conta atual) e que nenhuma mais nova do mesmo produto trocou (88a rodada). Usada pelos botoes
+    de copiar a cada clique (79a rodada: uma aba antiga nunca copia o que deixou de valer - o texto nao fica na
+    pagina)."""
     try:
         cfg = ler_nicho()
     except Exception:  # noqa: BLE001 - sem as regras, nada e liberado
@@ -332,11 +360,33 @@ def _postagens_liberadas() -> list[dict]:
     conta = ler_conta(PASTA_DADOS)
     if not conta:
         return []
-    return [p for p in _ler_postagens() if p.get("ok") is True and registro_confiavel(p, cfg, conta)]
+    prontas = [p for p in _ler_postagens() if p.get("ok") is True and registro_confiavel(p, cfg, conta)]
+    trocadas = _trocadas(prontas)
+    return [p for p in prontas if id(p) not in trocadas]
 
 
-_NAO_VALE_MAIS = ("Esta mensagem não vale mais (conta trocada, arquivo alterado ou regra nova). "
-                  "A página vai recarregar.")
+_NAO_VALE_MAIS = ("Esta mensagem não vale mais (há uma mais nova deste produto, a conta foi trocada, o arquivo foi "
+                  "alterado ou a regra é nova). A página vai recarregar.")
+
+
+def _momento(p: dict) -> datetime | None:
+    """O 'quando' do registro, ou None se nao for uma data."""
+    try:
+        return datetime.fromisoformat(str(p.get("quando")))
+    except ValueError:
+        return None
+
+
+def _texto_da_troca(p: dict, nova: dict) -> str:
+    """Por que a mensagem antiga nao vale mais, para o cartao dela (sem botao de copiar)."""
+    quando, quando_nova = _momento(p), _momento(nova)
+    texto = f"Trocada pela mensagem de {quando_nova:%d/%m %H:%M}" if quando_nova else "Trocada por uma mensagem mais nova"
+    if p.get("preco") == nova.get("preco"):
+        return texto + "."
+    texto += f" ({linha_de_preco(nova['preco'], nova.get('preco_de'))})."
+    if quando and quando_nova and quando.date() == quando_nova.date():  # post de outro dia tinha o preco daquele dia
+        texto += " Se já postou esta, corrija o preço."
+    return texto
 
 
 def _texto_para_copiar(caminho: str) -> tuple[int, str]:
@@ -454,26 +504,30 @@ def _secao_postagem(est: dict) -> str:
     hoje = datetime.now().date()
     de_hoje: list[tuple[int, str]] = []
     conta = ler_conta(PASTA_DADOS)
-    for p in _ler_postagens():
+    postagens = _ler_postagens()
+    prontas = [p for p in postagens if conta and p.get("ok") is True and registro_confiavel(p, cfg, conta)]
+    conferem, trocadas = {id(p) for p in prontas}, _trocadas(prontas)
+    for p in postagens:
+        trocada_por = trocadas.get(id(p))
         if p.get("ok") is True and not conta:  # 79a rodada: sem a conta dela, nenhuma mensagem fica copiavel
             p = {**p, "ok": False, "tipo": None, "motivos": [
                 "Informe a sua conta de afiliado (campo no guia, acima) para liberar esta mensagem."]}
-        elif p.get("ok") is True and not registro_confiavel(p, cfg, conta):  # 46a: so o que confere de novo
+        elif p.get("ok") is True and id(p) not in conferem:  # 46a: so o que confere de novo
             if registro_confiavel(p, cfg) and p.get("afiliado") != f"an_{conta}":
                 motivo = (f"Este link é de outra conta de afiliado ({p.get('afiliado')}), não da sua (an_{conta}): "
                           "gere o link na sua conta e monte de novo.")
             else:
                 motivo = "Registro não confere (arquivo alterado ou regra nova): monte esta postagem de novo."
             p = {**p, "ok": False, "tipo": None, "motivos": [motivo]}
-        quando, dia = "", None
-        try:
-            momento = datetime.fromisoformat(str(p.get("quando")))
-            quando, dia = momento.strftime("%d/%m %H:%M"), momento.date()
-        except ValueError:
-            pass
+        momento = _momento(p)
+        quando = momento.strftime("%d/%m %H:%M") if momento else ""
         historico = f'<p class="hist">{e(str(p["historico"]))}</p>' if isinstance(p.get("historico"), str) else ""
         preco_txt = e(reais(p["preco"])) if _num(p.get("preco")) else ""  # 68a: numero gigante nao quebra
-        if p.get("tipo") == "anotacao" and p.get("ok") is not True:  # so anotou o preco: sem mensagem
+        if trocada_por is not None:  # 88a rodada: ja ha uma mais nova deste produto - sem botao de copiar
+            cartoes.append(f"""<li class="r-aviso"><span class="ic">↻</span><div class="txt">
+<p><b>{e(str(p.get("emoji", "")))} {e(str(p.get("nome", "")))}</b> · {preco_txt}</p>
+<p class="lk">{e(quando)} · {e(_texto_da_troca(p, trocada_por))}</p></div><div></div></li>""")
+        elif p.get("tipo") == "anotacao" and p.get("ok") is not True:  # so anotou o preco: sem mensagem
             cartoes.append(f"""<li class="r-aviso"><span class="ic">📝</span><div class="txt">
 <p><b>{e(str(p.get("nome", "")))}</b> · {preco_txt} · preço anotado</p>
 <p class="lk">{e(quando)}</p>{historico}</div><div></div></li>""")
@@ -483,7 +537,7 @@ def _secao_postagem(est: dict) -> str:
             assinados = p.get("assinados") or []
             if _entra_na_lista_do_dia(p, hoje):
                 de_hoje.append((p["ordem"], p["mensagem"]))
-            avisos = "".join(f'<p class="aviso-card">⚠ {e(str(a))}</p>' for a in (p.get("avisos") or []))
+            avisos = "".join(f'<p class="aviso-card">⚠ {e(str(a))}</p>' for a in _lista(p.get("avisos")))
             link = str(p.get("link") or "")
             abrir = (f'<a href="{e(link)}" target="_blank" rel="noopener noreferrer">Abrir</a>'
                      if endereco_seguro(link) else "")
@@ -494,7 +548,7 @@ def _secao_postagem(est: dict) -> str:
 <div class="mini"><button type="button" data-pedir="/mensagem?a={e(p["assinatura"])}&amp;tipo=link">Copiar mensagem</button>
 <button type="button" data-pedir="/mensagem?a={e(p["assinatura"])}&amp;tipo=feed">Feed</button>{abrir}</div></li>""")
         else:
-            motivos = "".join(f"<p>{e(str(m))}</p>" for m in (p.get("motivos") or ["não montou"]))
+            motivos = "".join(f"<p>{e(str(m))}</p>" for m in (_lista(p.get("motivos")) or ["não montou"]))
             cartoes.append(f"""<li class="r-erro"><span class="ic">✗</span><div class="txt">{motivos}
 <p class="lk">{e(quando)} · {e(str(p.get("link") or ""))}</p></div><div></div></li>""")
     andando = (f'<div class="rodando">Conferindo os links na Shopee… {int(time.time() - est["inicio"])}s</div>'
@@ -838,7 +892,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._responder(b"proibido", "text/plain", 403)
         if self.path.split("?")[0] in ("/", "/index.html"):
             modo = "demo" if "modo=demo" in self.path else ("real" if "modo=real" in self.path else "")
-            return self._responder(_pagina(modo).encode("utf-8"))
+            return self._responder(_pagina(modo).encode("utf-8", "replace"))  # 89a: "\ud800" num arquivo estragado
         if self.path.split("?")[0] in ("/mensagem", "/mensagens-de-hoje"):  # 79a: texto so na hora de copiar
             status, texto = _texto_para_copiar(self.path)
             return self._responder(texto.encode("utf-8"), "text/plain; charset=utf-8", status)

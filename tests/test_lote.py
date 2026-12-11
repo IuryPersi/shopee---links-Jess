@@ -417,6 +417,18 @@ class TestComandoLote(unittest.TestCase):
         self.assertEqual(len(dados["postagens"]), 2)
         self.assertTrue(all("não deu para processar" in p["motivos"][0] for p in dados["postagens"]))
 
+    def test_arquivo_estragado_nao_perde_a_leva_nova(self):  # 88a rodada
+        for conteudo in ('{"versao": 2, "postagens": 1}', '{"versao": 2, "postagens": {"a": 1}}', '{"versao": 2}',
+                         '[]', '{quebrado', '{"versao": 1, "postagens": [{}]}'):
+            (Path(self.tmp.name) / "postagens.json").write_text(conteudo, encoding="utf-8")
+            codigo, _, dados = self.rodar(["--texto", f"{CURTO1} 39,90", "--confirmo", "nao-e-nbcal"])
+            self.assertEqual((codigo, len(dados["postagens"])), (0, 1), conteudo)
+            self.assertTrue(dados["postagens"][0]["ok"], conteudo)
+        (Path(self.tmp.name) / "postagens.json").write_text(  # 89a rodada: meio caractere, que o UTF-8 recusa
+            '{"versao": 2, "postagens": [{"ok": false, "motivos": ["\\ud800"]}]}', encoding="utf-8")
+        codigo, _, dados = self.rodar(["--texto", f"{CURTO1} 39,90", "--confirmo", "nao-e-nbcal"])
+        self.assertEqual((codigo, [p["ok"] for p in dados["postagens"]]), (0, [True, False]))
+
     def test_link_que_nao_abre_nao_anota(self):
         codigo, _, dados = self.rodar(["--texto", f"{CURTO1} 39,90", "--modo", "anotar"], abrir=abridor({}))
         self.assertEqual(codigo, 1)
@@ -526,8 +538,9 @@ class TestTelaLote(unittest.TestCase):
         (Path(self.tmp.name) / "postagens.json").write_text(
             json.dumps({"versao": 2, "postagens": postagens}), encoding="utf-8")
 
-    def _pronta(self, link, preco, hist, quando):
-        r = montar_postagem(link, preco, CFG, abrir=abridor(), confirmado=True, anotacoes=lambda item, agora: hist)
+    def _pronta(self, link, preco, hist, quando, mapa=None, nome=""):
+        r = montar_postagem(link, preco, CFG, abrir=abridor(mapa), confirmado=True, anotacoes=lambda item, agora: hist,
+                            nome_digitado=nome)
         self.assertTrue(r["ok"], r["motivos"])
         r["quando"], r["ordem"] = quando, time.time_ns()
         assinar(r)
@@ -582,7 +595,8 @@ class TestTelaLote(unittest.TestCase):
         hoje = datetime.now().isoformat(timespec="seconds")
         com_de = self._pronta(CURTO1, "60,00", historico_de_100(time.time()), hoje)
         sem_de = self._pronta(CURTO2, "25,90", [], hoje)
-        ontem = self._pronta(CURTO2, "24,90", [], "2020-01-01T10:00:00")
+        de_ontem = "https://s.shopee.com.br/Ontem1"  # outro produto: so a DATA o tira da lista (nao a troca da 88a)
+        ontem = self._pronta(de_ontem, "24,90", [], "2020-01-01T10:00:00", {de_ontem: TOALHA.replace(".555", ".556")})
         anotado = {"tipo": "anotacao", "ok": False, "nome": "<b>Toalha</b>", "preco": 25.9, "motivos": [],
                    "historico": "<script>x</script>", "quando": hoje, "link": CURTO2}
         self._gravar([sem_de, com_de, ontem, anotado])
@@ -597,6 +611,163 @@ class TestTelaLote(unittest.TestCase):
         self.assertIn("preço anotado", secao)
         self.assertNotIn("<b>Toalha", secao)
         self.assertNotIn("<script>x", secao)
+
+    def pedir(self, p, tipo="link"):
+        c = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=5)
+        c.request("GET", f"/mensagem?a={p['assinatura']}&tipo={tipo}")
+        r = c.getresponse()
+        return r.status, r.read().decode("utf-8")
+
+    def test_preco_corrigido_troca_a_mensagem_antiga(self):  # 88a rodada: a errada continuava na copia do dia
+        hoje = datetime.now().isoformat(timespec="seconds")
+        errada = self._pronta(CURTO1, "34,98", [], hoje)
+        outra = self._pronta(CURTO2, "25,90", [], hoje)
+        certa = self._pronta(CURTO1, "49,99", [], hoje)
+        for ordem_no_arquivo in ([certa, outra, errada], [errada, certa, outra]):  # reordenar nao muda nada
+            self._gravar(ordem_no_arquivo)
+            secao = self.secao()
+            self.assertIn("Copiar as 2 mensagens de hoje", secao)
+            self.assertEqual(secao.count("Copiar mensagem</button>"), 2)
+            self.assertIn("Trocada pela mensagem de", secao)
+            self.assertIn("Se já postou esta, corrija o preço", secao)
+            self.assertNotIn(errada["assinatura"], secao)
+            lista = self.lista_do_dia()
+            self.assertEqual(lista.count("#publi"), 2)
+            self.assertIn("R$ 49,99", lista)
+            self.assertNotIn("R$ 34,98", lista)
+            for tipo in ("link", "feed"):  # uma aba antiga tambem nao copia mais a errada
+                self.assertEqual(self.pedir(errada, tipo)[0], 409)
+                self.assertEqual(self.pedir(certa, tipo)[0], 200)
+
+    def test_so_o_preco_errado_de_hoje_nao_deixa_lista(self):
+        hoje = datetime.now().isoformat(timespec="seconds")
+        errada, certa = self._pronta(CURTO1, "34,98", [], hoje), self._pronta(CURTO1, "49,99", [], hoje)
+        self._gravar([certa, errada])
+        self.assertNotIn("mensagens de hoje", self.secao())  # sobrou uma: so o botao do cartao
+        self.assertEqual(self.lista_do_dia(), certa["mensagem"])
+
+    def test_outro_link_do_mesmo_produto(self):
+        hoje = datetime.now().isoformat(timespec="seconds")
+        curto4 = "https://s.shopee.com.br/Canal2"
+        mapa = {CURTO1: ALMOFADA, curto4: ALMOFADA}
+        um, dois = self._pronta(CURTO1, "39,90", [], hoje, mapa), self._pronta(curto4, "39,90", [], hoje, mapa)
+        self.assertEqual(um["item"], dois["item"])
+        self._gravar([dois, um])  # mesmo preco, um link para cada canal: as duas valem
+        self.assertEqual(self.lista_do_dia().count("#publi"), 2)
+        tres = self._pronta(curto4, "44,90", [], hoje, mapa)  # preco novo: as duas antigas saem, com qualquer link
+        self._gravar([tres, dois, um])
+        self.assertEqual(self.lista_do_dia(), tres["mensagem"])
+        nome_certo = self._pronta(curto4, "39,90", [], hoje, mapa, "Almofada de Amamentação")  # corrigiu so o nome
+        self.assertNotEqual(nome_certo["nome"], um["nome"])
+        self._gravar([nome_certo, um])
+        self.assertEqual(self.lista_do_dia(), nome_certo["mensagem"])
+        self.assertNotIn("corrija o preço", self.secao())
+        com_de = self._pronta(curto4, "60,00", historico_de_100(time.time()), hoje, mapa)
+        sem_de = self._pronta(CURTO1, "60,00", [], hoje, mapa)  # o "De" nao se comprova mais: a antiga sai
+        self.assertIn("De R$ 100,00", com_de["mensagem"])
+        self._gravar([sem_de, com_de])
+        self.assertEqual(self.lista_do_dia(), sem_de["mensagem"])
+
+    def test_refeita_com_o_mesmo_link_e_preco_vale_a_mais_nova(self):
+        hoje = datetime.now().isoformat(timespec="seconds")
+        velha, nova = self._pronta(CURTO1, "39,90", [], hoje), self._pronta(CURTO1, "39,90", [], hoje)
+        self._gravar([nova, velha])
+        secao = self.secao()
+        self.assertEqual(secao.count("Copiar mensagem</button>"), 1)
+        self.assertIn("Trocada pela mensagem de", secao)
+        self.assertNotIn("corrija o preço", secao)  # o preco e o mesmo: nada para corrigir no que ja foi postado
+        self.assertEqual(self.pedir(velha)[0], 409)
+        self.assertEqual(self.pedir(nova)[0], 200)
+
+    def test_so_mensagem_que_confere_troca_outra(self):
+        hoje = datetime.now().isoformat(timespec="seconds")
+        boa, nova = self._pronta(CURTO1, "39,90", [], hoje), self._pronta(CURTO1, "49,90", [], hoje)
+        de_outra_conta = assinar({**nova, "afiliado": "an_99999999999"})
+        so_anotou = {"tipo": "anotacao", "ok": False, "nome": "Almofada", "preco": 49.9, "motivos": [], "item": boa["item"],
+                     "quando": hoje, "ordem": time.time_ns(), "link": CURTO1}
+        falhou = {"ok": False, "motivos": ["Link: sem resposta"], "link": CURTO1, "item": boa["item"], "preco": 49.9,
+                  "quando": hoje, "ordem": time.time_ns()}
+        for mais_nova in ({**nova, "preco": 59.9}, de_outra_conta, so_anotou, falhou):
+            self._gravar([mais_nova, boa])
+            self.assertEqual(self.pedir(boa)[0], 200)
+            self.assertIn("R$ 39,90", self.lista_do_dia())
+            self.assertNotIn("Trocada pela", self.secao())
+
+    def test_mensagem_de_outro_dia_com_outro_preco_tambem_sai(self):
+        hoje = datetime.now().isoformat(timespec="seconds")
+        antiga = self._pronta(CURTO1, "34,98", [], "2020-01-01T10:00:00")
+        sem_data = montar_postagem(CURTO1, "33,90", CFG, abrir=abridor(), confirmado=True)
+        sem_data["quando"] = "2019-12-01T10:00:00"
+        sem_data["assinatura"] = assinatura(sem_data)  # como a versao de 26/10 assinava (sem a ordem)
+        nova = self._pronta(CURTO1, "49,99", [], hoje)
+        self._gravar([nova, antiga, sem_data])
+        secao = self.secao()
+        self.assertEqual(secao.count("Copiar mensagem</button>"), 1)
+        self.assertEqual(secao.count("Trocada pela mensagem de"), 2)
+        self.assertNotIn("corrija o preço", secao)  # o post de outro dia tinha o preco daquele dia
+        self.assertEqual([self.pedir(p)[0] for p in (nova, antiga, sem_data)], [200, 409, 409])
+        self._gravar([antiga, sem_data])  # sem a nova, vale a mais nova das que sobraram
+        self.assertEqual([self.pedir(p)[0] for p in (antiga, sem_data)], [200, 409])
+
+    def test_trocadas_sem_ordem_assinada_empate_e_sem_id(self):
+        def msg(link, texto, item=7, **mais):
+            return {"item": item, "link": link, "mensagem_feed": texto, **mais}
+        trocadas = self.P._trocadas
+        um, dois = msg("a", "R$ 20"), msg("b", "R$ 10")  # as duas de antes da 62a rodada: vale a 1a do arquivo
+        self.assertEqual(trocadas([um, dois]), {id(dois): um})
+        self.assertEqual(trocadas([dois, um]), {id(um): dois})
+        solta = msg("b", "R$ 10", ordem=999)  # ordem fora da assinatura nao conta
+        self.assertEqual(trocadas([um, solta]), {id(solta): um})
+        x, y = (msg(link, texto, ordem=5, assinados=["ordem"]) for link, texto in (("a", "R$ 20"), ("b", "R$ 10")))
+        self.assertEqual(trocadas([x, y]), {id(y): x})  # empate: a posicao no arquivo
+        a1, a2, b = msg("a", "R$ 20", None), msg("a", "R$ 10", None), msg("b", "R$ 10", None)
+        self.assertEqual(trocadas([a1, a2, b]), {id(a2): a1})  # sem ID, cada link e um produto
+        g1, g2 = msg("a", "R$ 20", 2 ** 70), msg("b", "R$ 10", 2 ** 70)  # ID que nao cabe no banco
+        self.assertEqual(trocadas([g1, g2]), {id(g2): g1})
+        self.assertEqual(trocadas([]), {})
+
+    def test_arquivo_estragado_nao_derruba_a_tela(self):
+        boa = self._pronta(CURTO1, "39,90", [], datetime.now().isoformat(timespec="seconds"))
+        for postagens in (1, "x", {"a": 1}, None, True, 1.5):
+            self._gravar(postagens)
+            self.assertIn('id="form-importar"', self.secao(), repr(postagens))
+            self.assertIsNone(self.lista_do_dia(), repr(postagens))
+        self._gravar([{"ok": False, "motivos": 1}, {"ok": False, "motivos": {"a": 1}}, {"ok": False}, 7, None,
+                      {**boa, "avisos": 5}])
+        secao = self.secao()
+        self.assertEqual(secao.count("não montou"), 3)
+        self.assertEqual(secao.count("Copiar mensagem</button>"), 1)
+        self.assertEqual(self.lista_do_dia(), boa["mensagem"])
+        self._gravar([{"ok": False, "motivos": ["\ud800"]}, boa])  # 89a rodada: meio caractere, que o UTF-8 recusa
+        c = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=5)
+        c.request("GET", "/")
+        r = c.getresponse()
+        pagina = r.read().decode("utf-8")
+        self.assertEqual((r.status, pagina.count("Copiar mensagem</button>")), (200, 1))
+
+    def test_propriedade_vale_so_o_texto_mais_novo_de_cada_produto(self):
+        import random
+        sorteio = random.Random(88)
+        for _ in range(400):
+            todas = [{"item": sorteio.choice([1, 2, 3]), "link": sorteio.choice("abc"),
+                      "mensagem_feed": sorteio.choice(["Kit por R$ 10", "Kit por R$ 20", "Outro nome por R$ 10"]),
+                      "ordem": n, "assinados": ["quando", "ordem"]} for n in range(sorteio.randint(0, 9))]
+            misturadas = sorteio.sample(todas, len(todas))
+            trocadas = self.P._trocadas(misturadas)
+            valem = [p for p in misturadas if id(p) not in trocadas]
+            self.assertEqual(sorted(p["ordem"] for p in valem),  # a posicao no arquivo nao muda nada
+                             sorted(p["ordem"] for p in todas if id(p) not in self.P._trocadas(todas)))
+            for item in {p["item"] for p in todas}:
+                do_item = [p for p in todas if p["item"] == item]
+                nova = max(do_item, key=lambda p: p["ordem"])
+                ficaram = [p for p in valem if p["item"] == item]
+                self.assertIn(nova, ficaram)
+                self.assertEqual({p["mensagem_feed"] for p in ficaram}, {nova["mensagem_feed"]})
+                for p in ficaram:  # nenhuma que vale tem outra mais nova com o mesmo link (nem uma que ja saiu)
+                    self.assertFalse([q for q in do_item if q["link"] == p["link"] and q["ordem"] > p["ordem"]])
+                for p in do_item:
+                    if id(p) in trocadas:
+                        self.assertIs(trocadas[id(p)], nova)
 
     def test_uma_so_de_hoje_nao_mostra_o_botao_da_lista(self):
         self._gravar([self._pronta(CURTO1, "39,90", [], datetime.now().isoformat(timespec="seconds"))])

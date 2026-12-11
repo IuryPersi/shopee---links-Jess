@@ -163,6 +163,12 @@ A caixa recebe a leva do arquivo importado ou produtos colados à mão:
    no dia, o botão **Copiar as N mensagens de hoje** copia todas de uma vez, na
    ordem em que foram montadas. Confira o preço no app antes.
 
+**Montou com o preço errado?** Monte o produto de novo com o preço certo: a mensagem
+nova troca a antiga, que aparece como "Trocada pela mensagem de…" e não pode mais ser
+copiada. Vale também para corrigir o nome e para o produto que volta outro dia com outro
+preço. Duas mensagens do mesmo produto só valem juntas quando a **única diferença é o
+link** (um link para cada canal).
+
 **De/Por comprovado pelas suas anotações:** cada preço digitado com o link
 conferido fica anotado para aquele produto. Quando o mesmo produto já tiver
 preço anotado em **3 dias diferentes, ao longo de 4 dias ou mais**, e o preço
@@ -341,7 +347,7 @@ filtros e bloqueios.
 py -3.12 -m unittest discover -s tests
 ```
 
-Os 382 testes rodam sem internet. No computador de desenvolvimento, um gancho
+Os 392 testes rodam sem internet. No computador de desenvolvimento, um gancho
 `pre-commit` roda a suíte e barra commit com teste falhando. O histórico da auditoria externa
 (Codex), a validação real na Shopee e os riscos aceitos estão em
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).

@@ -246,11 +246,12 @@ def _gravar_postagens(novas: list[dict]):
         lista = antigas.get("postagens", []) if antigas.get("versao") == VERSAO_POSTAGEM else []
     except (OSError, ValueError, AttributeError):
         lista = []
+    lista = lista if isinstance(lista, list) else []  # 88a rodada: arquivo estragado nao perde a leva nova
     lista = (list(reversed(novas)) + [p for p in lista if isinstance(p, dict)])[:MAX_POSTAGENS]
     PASTA_SAIDA.mkdir(parents=True, exist_ok=True)
     temporario = destino.with_suffix(".json.tmp")
     temporario.write_text(json.dumps({"versao": VERSAO_POSTAGEM, "postagens": lista}, ensure_ascii=False, indent=1),
-                          encoding="utf-8")
+                          encoding="utf-8", errors="replace")  # 89a: "\ud800" num registro velho nao perde a leva
     os.replace(temporario, destino)
 
 

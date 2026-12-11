@@ -810,7 +810,9 @@ class TestTelaDoDiaADia(unittest.TestCase):
         r = montar_postagem(curto, "54,90", CFG, abrir=abridor({curto: destino}), confirmado=True)
         r["quando"], r["ordem"] = dt.now().isoformat(timespec="seconds"), time.time_ns()
         assinar(r)
-        r2 = {**r, "ordem": r["ordem"] + 1}
+        curto2, destino2 = "https://s.shopee.com.br/XyZ789", "https://shopee.com.br/Toalha-de-Banho-Infantil-Capuz-i.55.555"
+        r2 = montar_postagem(curto2, "25,90", CFG, abrir=abridor({curto2: destino2}), confirmado=True)  # outro produto
+        r2["quando"], r2["ordem"] = r["quando"], r["ordem"] + 1
         assinar(r2)
         (Path(self.tmp.name) / "postagens.json").write_text(json.dumps({"versao": 2, "postagens": [r2, r]}),
                                                             encoding="utf-8")
@@ -857,7 +859,9 @@ class TestTelaDoDiaADia(unittest.TestCase):
         r = montar_postagem(curto, "54,90", CFG, abrir=abridor({curto: destino}), confirmado=True)
         r["quando"], r["ordem"] = dt.now().isoformat(timespec="seconds"), time.time_ns()
         assinar(r)
-        r2 = {**r, "ordem": r["ordem"] + 1}
+        curto2, destino2 = "https://s.shopee.com.br/XyZ789", "https://shopee.com.br/Toalha-de-Banho-Infantil-Capuz-i.55.555"
+        r2 = montar_postagem(curto2, "25,90", CFG, abrir=abridor({curto2: destino2}), confirmado=True)  # outro produto
+        r2["quando"], r2["ordem"] = r["quando"], r["ordem"] + 1
         assinar(r2)
         (Path(self.tmp.name) / "postagens.json").write_text(json.dumps({"versao": 2, "postagens": [r2, r]}),
                                                             encoding="utf-8")
