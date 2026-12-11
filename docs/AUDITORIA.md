@@ -154,6 +154,25 @@ formato de página de produto, com as mesmas regras (só o caminho, IDs exatos).
 |---|---|---|
 | 82 | **APROVADO**: nenhum defeito nem trava enfraquecida; sugeriu casos de teste a mais para o formato novo (escapes, ID zero, limite de 20 dígitos, item esperado diferente, marcação escrita no link colado, sem a confirmação) | os casos sugeridos viraram teste |
 
+## Nomes de cozinha que perdiam a palavra principal (11/12/2026) — rodadas 83 a 85
+
+Numa seleção real de cozinha, três nomes perderam a palavra principal porque ela não estava no
+vocabulário permitido. O suporte de ovos só passava como "Organizador para Geladeira". "Escorredor de
+Louça" virava "Produto", porque sobrava uma palavra só. "Tábua de Corte" virava "Tábua de Aço Inox".
+
+Mudou:
+- **"ovo"** entrou no vocabulário e vale sempre.
+- **"louca" e "corte"** também entraram, mas têm duplo sentido. Sem acento, "louça" e "louca" (gíria:
+  "promoção louca") são a mesma forma, e "corte" também é "corte de preço". Por isso ficam em
+  `SO_DEPOIS_DE`: só saem no nome como palavra sozinha, sem hífen nem barra, logo depois de
+  "<produto> de" ("Escorredor de Louça", "Tábua de Corte"). Soltas, saem do nome.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 83 | **REPROVADO**: hífen e barra contornavam a regra ("Kit Potes-louca" publicava "Potes-louca"); faltavam testes de compostos, pontuação, Unicode, outros conectores, repetição e um teste de propriedade do contexto | a checagem passou a olhar cada parte do token; testes desses casos e teste de propriedade com 3.000 títulos ao acaso |
+| 84 | **REPROVADO**: separador numa ponta ainda escapava ("/louca", "louca-", "/cortes/" contavam como uma parte só), e o teste de propriedade tinha a mesma lacuna | qualquer hífen ou barra no token tira a palavra de duplo sentido; o teste de propriedade exige direto que ela saia sem hífen nem barra |
+| 85 | **APROVADO**: sem achados; os escapes das rodadas 83 e 84 estão fechados e cobertos por teste, sem regressão nos compostos comuns nem na garantia de pertença | — |
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

@@ -79,7 +79,13 @@ pro plus size fitness academia yoga pilates esporte esportivo esportiva corrida
 ergonomico ergonomica removivel lavaveis destacavel anatomico anatomica respiravel termico
 geladeira geladeiras freezer despensa armario armarios pia bancada parede porta box chuveiro vaso sanitario
 sacolinha carrinho feira cozinhar organizacao
+ovo louca corte
 """.split())
+
+# 83a rodada: palavras de DUPLO SENTIDO. "Louça" e "louca" (giria) viram a mesma forma sem acento, e
+# "corte" tambem e "corte de preco". So valem logo depois de "de" + palavra do vocabulario
+# ("Escorredor de Louça", "Tábua de Corte"); soltas ("Promoção Louca", "Mega Corte") saem do nome.
+SO_DEPOIS_DE = {"louca", "corte"}
 
 # palavras compostas aceitas inteiras (as partes sozinhas podem nao estar na lista)
 COMPOSTOS = {"meiacalca", "meiacalcas", "guardaroupa", "guardaroupas", "portatempero", "portatemperos"}
@@ -95,3 +101,4 @@ def normalizar_palavra(p: str) -> str:
 PALAVRAS = {normalizar_palavra(w) for w in PALAVRAS} - {""}
 CONECTORES = {normalizar_palavra(w) for w in CONECTORES}
 COMPOSTOS = {normalizar_palavra(w) for w in COMPOSTOS}
+SO_DEPOIS_DE = {normalizar_palavra(w) for w in SO_DEPOIS_DE}

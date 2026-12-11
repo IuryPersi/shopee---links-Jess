@@ -874,6 +874,71 @@ class TestTexto(unittest.TestCase):
                   "preco", "menor", "melhor", "metade", "dobro", "meio", "zero", "nada", "cortesia", "free"):
             self.assertFalse(w in V.PALAVRAS and _no_vocabulario(w), w)
 
+    def test_83_ovos_louca_e_corte_no_nome(self):  # [auditoria] 83a rodada
+        """Nomes de cozinha que perdiam a palavra principal. "Ovo" vale sempre; "louça" (= "louca", giria, sem
+        acento) e "corte" (= corte de preco) so valem logo depois de "<produto> de"."""
+        from robo import vocabulario as V
+        self.assertEqual(V.SO_DEPOIS_DE, {"louca", "corte"})
+        for titulo, esperado in [
+                ("Escorredor de Louça", "Escorredor de Louça"),
+                ("Escorredor De Louca 2 Andares", "Escorredor De Louca"),  # vendedor sem cedilha
+                ("Kit de Louças", "Kit de Louças"),
+                ("Tábua de Corte de Aço Inox", "Tábua de Corte de Aço Inox"),
+                ("Tábua de Cortes", "Tábua de Cortes"),
+                ("Suporte para Ovos de Geladeira", "Suporte para Ovos de Geladeira"),
+                ("Porta Ovos para Geladeira", "Porta Ovos para Geladeira"),
+                ("Organizador de Ovo", "Organizador de Ovo"),
+                # duplo sentido solto sai do nome: sem "de" antes, "de" sem produto antes, ou "de de"
+                ("Escorredor de Pratos Louca", "Escorredor de Pratos"),
+                ("Kit Potes Louca", "Kit Potes"),
+                ("Panela Antiaderente Corte", "Panela Antiaderente"),
+                ("Mega Corte Panela de Inox", "Panela de Inox"),
+                ("Kit Potes de de Louça", "Kit Potes"),
+                ("Escorredor Louça", "Produto"),
+                ("de Louça Escorredor", "Produto"),
+                # alegacao antes continua cortando tudo o que vem depois
+                ("Promoção Louca Escorredor de Pratos", "Produto"),
+                ("Corte de Preço Panela de Inox", "Produto"),
+                # 83a rodada (Codex): composto com hifen/barra nunca leva a palavra de duplo sentido
+                ("Kit Potes-louca", "Produto"),
+                ("Kit Potes-louca Inox", "Kit Inox"),
+                ("Kit Potes/corte Inox", "Kit Inox"),
+                ("Tábua de Corte-Louça Inox", "Tábua de Inox"),
+                ("Escorredor de Louças-Inox", "Produto"),
+                ("Kit de /louca Inox", "Kit de Inox"),  # 84a rodada: separador numa ponta tambem nao vale
+                ("Escorredor de louca- Inox", "Escorredor de Inox"),
+                ("Tábua de /Cortes/ Inox", "Tábua de Inox"),
+                ("Kit Potes-Inox", "Kit Potes-Inox"),  # composto sem duplo sentido segue valendo
+                # outro conector, repeticao, pontuacao e Unicode
+                ("Escorredor com Louça Inox", "Escorredor com Inox"),
+                ("Escorredor de Louça Louça", "Escorredor de Louça"),
+                ("Escorredor de, Louça", "Escorredor de Louça"),
+                ("Escorredor de Ｌｏｕｃａ Inox", "Escorredor de Louca Inox"),  # largura cheia vira ASCII antes
+                ("Kit de Corte de Louça", "Kit de Corte de Louça")]:
+            self.assertEqual(nome_curto(titulo), esperado, titulo)
+
+    def test_83_propriedade_louca_e_corte_so_depois_de_produto(self):  # [auditoria] 83a rodada (Codex)
+        """Milhares de titulos ao acaso: toda "louca"/"corte" publicada e palavra sozinha (sem hifen/barra), logo
+        depois de "de", e antes do "de" vem uma palavra que nao e conector."""
+        import random
+        from robo import vocabulario as V
+        rnd = random.Random(83)
+        pecas = ["Kit", "Potes", "Escorredor", "Tábua", "Inox", "de", "De", "DE", "com", "para", "e", "Louça", "louca",
+                 "LOUCAS", "Corte", "cortes", "Potes-louca", "Potes/corte", "Louça-Corte", "de,", "Louça,", "Promoção",
+                 "Mega", "Ｌｏｕｃａ", "lou​ca", "Ovos", "Geladeira", "-", "/", "de-louça", "Kit/de",
+                 "/louca", "louca-", "/cortes/", "Louça/", "-Corte"]  # 84a rodada: separador nas pontas
+        for _ in range(3000):
+            titulo = " ".join(rnd.choice(pecas) for _ in range(rnd.randint(1, 9)))
+            toks = nome_curto(titulo).split()
+            for j, tok in enumerate(toks):
+                partes = [V.normalizar_palavra(x) for x in re.split(r"[-/]", tok) if x]
+                if not any(p in V.SO_DEPOIS_DE or (p.endswith("s") and p[:-1] in V.SO_DEPOIS_DE) for p in partes):
+                    continue
+                self.assertNotRegex(tok, r"[-/]", (titulo, toks))  # palavra sozinha, sem hifen nem barra
+                self.assertEqual(len(partes), 1, (titulo, toks))
+                self.assertTrue(j >= 2 and V.normalizar_palavra(toks[j - 1]) == "de"
+                                and V.normalizar_palavra(toks[j - 2]) not in V.CONECTORES, (titulo, toks))
+
     def test_propriedade_toda_palavra_publicada_e_do_vocabulario(self):
         import random
         from robo.texto import _no_vocabulario

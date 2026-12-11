@@ -807,17 +807,40 @@ def _no_vocabulario(tok: str) -> bool:
     return True
 
 
+def _duplo_sentido(tok: str) -> bool:
+    """Token com alguma parte que so vale depois de "<produto> de" (vocabulario.SO_DEPOIS_DE), no singular ou
+    plural. 83a rodada (Codex): olha CADA parte de "Potes-louca"/"Potes/corte", como faz _no_vocabulario."""
+    for parte in re.split(r"[-/]", tok):
+        w = _vocab.normalizar_palavra(parte)
+        if w in _vocab.SO_DEPOIS_DE or (w.endswith("s") and w[:-1] in _vocab.SO_DEPOIS_DE):
+            return True
+    return False
+
+
 def so_vocabulario(n: str) -> str:
     """27a rodada: o nome publicado so tem palavras do vocabulario PERMITIDO (e conectores
     entre elas). Palavra fora - numero, romano, moeda, giria, gratuidade, comparativo,
     marca desconhecida - sai. Fecha por construcao o que lista de proibidos nao fecha."""
     saida = []
-    for tok in n.split():
+    toks = n.split()
+    mantido = [False] * len(toks)
+    for i, tok in enumerate(toks):
         w = _vocab.normalizar_palavra(tok)
         if w in _vocab.CONECTORES and all(c.isalpha() for c in tok.strip(".,:;")):
             saida.append(tok.strip(".,:;"))
+            mantido[i] = True
         elif _no_vocabulario(tok.strip(".,:;!?")):
-            saida.append(tok.strip(".,:;!?"))
+            limpo_tok = tok.strip(".,:;!?")
+            if _duplo_sentido(limpo_tok):
+                # 83a rodada: "louca"/"corte" so como palavra sozinha (nunca em "Potes-louca") e logo depois
+                # de "<produto> de" ("Escorredor de Louça", "Tábua de Corte")
+                composto = "-" in limpo_tok or "/" in limpo_tok  # 84a rodada: tambem "/louca", "louca-"
+                if composto or not (i >= 2 and _vocab.normalizar_palavra(toks[i - 1]) == "de" and mantido[i - 1]
+                                    and mantido[i - 2]
+                                    and _vocab.normalizar_palavra(toks[i - 2]) not in _vocab.CONECTORES):
+                    continue
+            saida.append(limpo_tok)
+            mantido[i] = True
     # conector so entre duas palavras do vocabulario
     limpo = []
     for k, tok in enumerate(saida):
