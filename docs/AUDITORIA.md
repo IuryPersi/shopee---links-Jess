@@ -211,6 +211,47 @@ preço mudou, o cartão lembra de corrigir o que já foi postado. Uma aba antiga
 | 88 | **APROVADO COM RESSALVAS**: nenhuma regressão na regra nova. Um `postagens.json` estragado (número ou texto no lugar de lista) derrubava a página e os botões de copiar, e isso já era assim antes; faltavam testes de registros antigos entre si, de empate na ordem e de produto sem ID | campo que não é lista vira lista vazia na tela e na gravação (a leva nova não se perde); testes de cada caso; um ID de produto grande demais para o banco continua identificando o produto |
 | 89 | **APROVADO COM RESSALVAS**: as duas ressalvas da 88 resolvidas, sem regressão na troca. Um caso antigo a mais no arquivo estragado: meio caractere (`"\ud800"`), que o UTF-8 recusa, derrubava a página e a gravação | a tela e a gravação trocam esse caractere por "?"; teste dos dois casos |
 
+## Nomes da primeira busca pela API (12/12/2026) — rodada 90
+
+Na primeira busca automática pela Open API (11/12), 3 dos 18 achados saíram com o nome ruim:
+- dois viraram só "Produto";
+- um sutiã virou "Sutia e Liso de Alta Confortavel": o conector costurava pedaços distantes do título.
+
+Mudou:
+- **Conector:** só fica se a palavra logo depois dele no título também ficou, e se já há palavra antes. Antes
+  bastava haver palavra permitida dos dois lados depois do filtro. Exemplo fictício: "Bolsa Pequena de Zork
+  Impermeável" virava "Bolsa Pequena de Impermeável" e agora vira "Bolsa Pequena Impermeável".
+- **Vocabulário:** entraram palavras descritivas que faltavam (atividades, musical, piano, ginásio, bojo, aro, ombro,
+  tiracolo, robe, detergente, utilidades domésticas...) e o conector "que", para "Tomara que Caia".
+- **Corte no limite:** o nome cortado em 70 caracteres nunca termina em conector ("...Interativo e…").
+- **Nome que vira "Produto":** a oferta não é escolhida, e a reserva da tag entra no lugar. Em 4.150 títulos reais
+  da busca, 417 ainda viram "Produto" (eram 450), quase todos porque o detector de alegação corta o título no
+  primeiro número com vírgula ou "x" ("Tapete 2,00 x 1,50..."). O detector não foi mexido.
+- **Preço com opções:** "A partir de R$ X" em vez de "Por a partir de R$ X".
+
+O Codex rodou com o modelo `gpt-5.6-sol` e com o diff colado no pedido. O sandbox dele no Windows não roda comandos
+nesta máquina, e o modelo do config pede uma versão mais nova do Codex.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 90 | **APROVADO COM RESSALVAS**, sem regressão nas garantias (conector só entre palavras permitidas, nunca duas seguidas nem na ponta; "louça"/"corte" mantidos; "que" e as palavras novas sem caminho para preço ou promessa). Faltava teste da rodada inteira com o nome virando "Produto" só na reconferência; com limite pequeno, tirar o conector final podia deixar uma palavra só | teste da rodada com troca de título na reconferência (motivo contado e reserva no lugar); depois do corte, menos de 2 palavras dá "Produto" |
+| 91 | **APROVADO COM RESSALVAS**: as duas da 90 resolvidas. Borda exata: o corte jogava fora a palavra inteira quando o limite caía bem no fim dela ("Tapete Infantil Musical", limite 15, dava "Produto") | se o caractere depois do limite é espaço, a palavra fica; testes de borda (limites 20, 15 e 14). Entraram também palavras de cozinha: seladora, selador, embalagem(ns), bacia, legume(s), modulares |
+| 92 | **APROVADO**: borda resolvida sem efeito colateral (sem espaço nem conector no fim, sem nome vazio); palavras novas só descritivas | — |
+
+## Vocabulário e filtros da curadoria da Jess (13 a 19/12/2026) — rodadas 93 e 94
+
+Entraram depois da rodada 92, com as entregas diárias para a dona do perfil:
+- **Vocabulário:** palavras descritivas de cozinha, moda, beleza e decoração (torneira, balança, pantalona, canelado, labial,
+  espelhado, cushion, sérum, iluminador, pó, carimbo, olhos, natal, guirlanda...). Nenhuma promete preço, grátis ou resultado.
+- **Inicial maiúscula acentuada:** "Óleo Capilar" virava "Produto", porque a letra acentuada era comparada sem passar para
+  minúscula.
+- **Filtros (`config/nicho.json`):** o pedido dela de 15/12 — desconto 40%+, nota 4,7+, 1.000+ vendidos.
+
+| Rodada | O que o auditor achou | O que mudou |
+|---|---|---|
+| 93 | **REPROVADO**: "pó" entrou sem trava e "Pó Branco" seria publicado (duplo sentido). Marca de acento solta (texto "zalgo") ainda passava por `unicodedata.combining`; faltavam testes negativos; o comentário do `nicho.json` ainda falava em 30%/4,8/500 | "pó" só vale logo antes de "facial"/"compacto(a)" (`SO_ANTES_DE`), nunca em composto, e o corte no limite também tira "Pó" do fim; "pós" segue sendo palavra própria ("Pós-Parto"); marca de acento solta é recusada; comentário atualizado; teste da rodada |
+| 94 | **APROVADO**: os três pontos resolvidos sem regressão; NFKC/NFC recompõe entrada decomposta e o português continua valendo. Detalhe editorial: a data de revisão do comentário | data de revisão atualizada |
+
 ## Validação real na Shopee (19/10/2026)
 
 Feita com o próprio código do robô (`robo/links.py`), sem a conta da afiliada:

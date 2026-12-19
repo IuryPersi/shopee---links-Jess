@@ -13,7 +13,8 @@ valor, gratis, promocao, oferta, nem palavra que sozinha prometa algo.
 Formas sem acento e em minusculas (a comparacao normaliza).
 """
 
-CONECTORES = {"de", "da", "do", "das", "dos", "com", "para", "e", "em", "sem", "tipo"}
+# "que" (12/12/2026): so para "Tomara que Caia"; como todo conector, so sai entre duas palavras desta lista
+CONECTORES = {"de", "da", "do", "das", "dos", "com", "para", "e", "em", "sem", "tipo", "que"}
 
 PALAVRAS = set("""
 kit conjunto jogo colecao linha
@@ -80,12 +81,30 @@ ergonomico ergonomica removivel lavaveis destacavel anatomico anatomica respirav
 geladeira geladeiras freezer despensa armario armarios pia bancada parede porta box chuveiro vaso sanitario
 sacolinha carrinho feira cozinhar organizacao
 ovo louca corte
+atividade atividades musical musicais interativo interativa ginasio piano
+bojo aro sustentacao ombro tiracolo tomara caia modeladora
+utilidade utilidades domestica domesticas domestico domesticos
+plastica emborrachado emborrachada frasco frascos spray reservatorio fruta frutas
+robe detergente sanitaria descartavel descartaveis mobile
+seladora selador embalagem embalagens bacia legume legumes modulares
+torneira flexivel balanca digital boleira pao batedor bebida bebidas cozedor sensor
+pantalona canelado canelada assimetrico assimetrica trancado trancada joias cachos
+solar labial marroquino marroquina
+cupula espelhada espelhado plissado plissada castical casticais escultura familia
+massagem rolo jade cushion tint velocidade
+tratamento finalizador finalizadores capilares locao corporal serum seruns faciais coreano coreana coreanos coreanas cabeceira retro
+iluminador po
+carimbo olhos natal guirlanda
 """.split())
 
 # 83a rodada: palavras de DUPLO SENTIDO. "Louça" e "louca" (giria) viram a mesma forma sem acento, e
 # "corte" tambem e "corte de preco". So valem logo depois de "de" + palavra do vocabulario
 # ("Escorredor de Louça", "Tábua de Corte"); soltas ("Promoção Louca", "Mega Corte") saem do nome.
 SO_DEPOIS_DE = {"louca", "corte"}
+
+# 93a rodada (Codex, 19/12/2026): "po" (= "pó") tambem e giria de droga ("Pó Branco"). So vale LOGO ANTES de uma
+# destas palavras de maquiagem ("Pó Facial", "Pó Compacto"); solto, em composto ou com outra palavra depois, sai.
+SO_ANTES_DE = {"po": {"facial", "compacto", "compacta"}}
 
 # palavras compostas aceitas inteiras (as partes sozinhas podem nao estar na lista)
 COMPOSTOS = {"meiacalca", "meiacalcas", "guardaroupa", "guardaroupas", "portatempero", "portatemperos"}
@@ -102,3 +121,5 @@ PALAVRAS = {normalizar_palavra(w) for w in PALAVRAS} - {""}
 CONECTORES = {normalizar_palavra(w) for w in CONECTORES}
 COMPOSTOS = {normalizar_palavra(w) for w in COMPOSTOS}
 SO_DEPOIS_DE = {normalizar_palavra(w) for w in SO_DEPOIS_DE}
+SO_ANTES_DE = {normalizar_palavra(w): frozenset(normalizar_palavra(x) for x in seguintes)
+               for w, seguintes in SO_ANTES_DE.items()}

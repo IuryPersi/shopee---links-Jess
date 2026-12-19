@@ -1,12 +1,13 @@
 {
-  "_comentario": "Tudo que define uma 'boa oferta' para o perfil mora aqui. Preset EXIGENTE (17/10/2026): so produto muito bom - nota 4,8+, 500+ vendidos, queda real 30%+, 5 por tag. Mude a vontade; o codigo le na hora. Revisado em 17/10/2026 apos auditoria (Codex + 4 analistas).",
+  "_comentario": "Tudo que define uma 'boa oferta' para o perfil mora aqui. Preset da Jess (15/12/2026): nota 4,7+, 1.000+ vendidos, desconto 40%+ (real, quando ha historico), 5 por tag. Antes (17/10/2026): nota 4,8+, 500+ vendidos, queda real 30%+. Mude a vontade; o codigo le na hora. Revisado em 17/10/2026 apos auditoria (Codex + 4 analistas) e em 19/12/2026 (93a e 94a rodadas).",
 
   "filtros": {
     "_desconto": "Com historico, vale a queda REAL (desconto_minimo_real). Sem historico, vale o % anunciado pela Shopee (desconto_minimo) so para ENTRAR na lista; o produto vai para Novidades, so com o preco atual. DECISAO DO DONO 17/10/2026: o De R$ X da mensagem sai SOMENTE quando o historico do robo comprova a queda - nunca o De informado pela Shopee.",
-    "desconto_minimo": 30,
-    "desconto_minimo_real": 30,
-    "nota_minima": 4.8,
-    "vendas_minimas": 500,
+    "_jess_1512": "PEDIDO DA JESS (15/12/2026): 40%+ de desconto, 1.000+ vendidos e nota 4,7+. A API so informa as vendas RECENTES, entao 1.000 recentes e o jeito seguro de garantir 1.000 no total.",
+    "desconto_minimo": 40,
+    "desconto_minimo_real": 40,
+    "nota_minima": 4.7,
+    "vendas_minimas": 1000,
     "preco_minimo": 12.0,
     "preco_maximo": 300.0,
     "comissao_minima": 0.03,

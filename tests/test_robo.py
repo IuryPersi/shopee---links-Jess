@@ -28,6 +28,8 @@ from robo.texto import AVISO_TOPO, legenda, milhar, nome_curto, reais  # noqa: E
 from robo.vitrine import celula_segura, gerar_html, salvar_saidas, url_segura  # noqa: E402
 
 CFG = ler_nicho()
+# 15/12/2026: os testes da LOGICA usam limites fixos; os da config sao escolha da Jess e mudam sem mexer aqui
+CFG["filtros"] = dict(CFG["filtros"], desconto_minimo=30, desconto_minimo_real=30, nota_minima=4.8, vendas_minimas=500)
 AGORA = 1_800_000_000.0  # 15/01/2027 05:00 (Brasilia)
 
 
@@ -448,6 +450,24 @@ class TestCuradoria(unittest.TestCase):
         cs = [avaliar_candidato(oferta(item_id=i, shop_id=i, nome=n), V_SEM, CFG) for i, n in enumerate(nomes)]
         fila = selecionar(cs, CFG["filtros"])["cozinha"]
         self.assertEqual(len(fila), CFG["filtros"]["max_sem_historico_por_tag"])
+
+    def test_1212_nome_que_vira_produto_nao_e_escolhido(self):
+        """1a busca real pela API (12/12/2026): 2 de 18 achados sairam como "Produto". A oferta cujo nome
+        publicado seria so "Produto" e recusada, e a seguinte da fila entra no lugar."""
+        from robo.curadoria import NOME_NAO_PUBLICAVEL, nome_publicavel
+        sem_nome = oferta(item_id=1, shop_id=1, nome="Tapete 2,00 X 1,50 Peludo Sala", vendas=90000)
+        com_nome = oferta(item_id=2, shop_id=2, nome="Tapete Peludo Sala", vendas=900)
+        self.assertEqual(nome_curto(sem_nome.nome), "Produto")
+        self.assertFalse(nome_publicavel(sem_nome.nome))
+        self.assertTrue(nome_publicavel(com_nome.nome))
+        c1, c2 = (avaliar_candidato(o, V_OK, CFG) for o in (sem_nome, com_nome))
+        self.assertEqual(c1.tag, "casa")  # passou em todo o resto: so o nome derruba
+        self.assertEqual(c1.recusa, NOME_NAO_PUBLICAVEL)
+        self.assertIsNone(c2.recusa)
+        self.assertEqual([c.oferta.item_id for c in selecionar([c1, c2], CFG["filtros"])["casa"]], [2])
+        # bloqueio legal continua vindo antes (motivo mais grave primeiro)
+        nbcal = avaliar_candidato(oferta(item_id=3, nome="Mamadeira 2,00 X 1,50"), V_OK, CFG)
+        self.assertIn("NBCAL", nbcal.recusa)
 
 
 # ----------------------------------------------------------------- texto/saidas
@@ -874,6 +894,50 @@ class TestTexto(unittest.TestCase):
                   "preco", "menor", "melhor", "metade", "dobro", "meio", "zero", "nada", "cortesia", "free"):
             self.assertFalse(w in V.PALAVRAS and _no_vocabulario(w), w)
 
+    def test_93_po_so_antes_de_facial_e_acento_solto(self):  # [auditoria] 93a rodada
+        """"Pó" (= "po") tambem e giria de droga: so vale logo antes de "facial"/"compacto(a)". "Pós" e outra palavra
+        ("Pós-Parto") e nao e plural de "pó". Maiuscula acentuada vale; marca de acento solta (zalgo) nao."""
+        import unicodedata
+        from robo import vocabulario as V
+        self.assertEqual(V.SO_ANTES_DE, {"po": frozenset({"facial", "compacto", "compacta"})})
+        for titulo, esperado in [
+                ("Pó Facial Compacto", "Pó Facial Compacto"),
+                ("Pó Compacto", "Pó Compacto"),
+                ("Po Facial Compacto", "Po Facial Compacto"),  # vendedor sem acento: mesma regra
+                ("Base e Pó Facial", "Base e Pó Facial"),
+                # solto, com outra palavra depois, no fim ou em composto: sai
+                ("Pó Branco", "Produto"),
+                ("Po Branco", "Produto"),
+                ("Kit Pó Branco Facial", "Kit Branco Facial"),
+                ("Kit Pó", "Produto"),
+                ("Pó-Facial Compacto", "Produto"),
+                ("Pó/Compacto Facial", "Produto"),
+                ("Pó Facial-Compacto Kit", "Facial-Compacto Kit"),
+                ("Pó Solto Facial", "Produto"),
+                # "pós" segue sendo a palavra do vocabulario
+                ("Cinta Pós Parto Modeladora", "Cinta Pós Parto Modeladora"),
+                ("Cinta Pós-Parto Modeladora", "Cinta Pós-Parto Modeladora"),
+                # acentos
+                ("Óleo Capilar", "Óleo Capilar"),
+                ("ÓLEO CAPILAR", "ÓLEO CAPILAR"),
+                ("O\u0336leo Capilar", "Produto"),            # marca solta (tachado): fora do alfabeto
+                ("O\u0301\u0301leo Capilar", "Produto"),      # acento duplo que o NFC nao junta
+                ("Ó\u0336\u0337leo Capilar", "Produto")]:
+            with self.subTest(titulo=titulo):
+                self.assertEqual(nome_curto(titulo), esperado)
+        # entrada decomposta (NFD) continua valendo: o NFKC junta o acento antes do filtro
+        self.assertEqual(unicodedata.normalize("NFC", nome_curto(unicodedata.normalize("NFD", "Óleo Capilar"))),
+                         "Óleo Capilar")
+        # letra de outro alfabeto parecida com a latina: o robo publica a LATINA, nunca a outra
+        for titulo in ("\u041eleo Capilar", "\u039fleo Capilar"):
+            with self.subTest(titulo=ascii(titulo)):
+                self.assertEqual(nome_curto(titulo), "Oleo Capilar")
+                self.assertTrue(nome_curto(titulo).isascii())
+        # corte no limite nunca termina em "Pó" (perderia o "Facial")
+        nome = "Kit Base Corretivo Pó Facial Compacto"
+        self.assertEqual(nome_curto(nome, limite=len("Kit Base Corretivo Pó")), "Kit Base Corretivo…")
+        self.assertEqual(nome_curto(nome, limite=len("Kit Base Corretivo Pó Facial")), "Kit Base Corretivo Pó Facial…")
+
     def test_83_ovos_louca_e_corte_no_nome(self):  # [auditoria] 83a rodada
         """Nomes de cozinha que perdiam a palavra principal. "Ovo" vale sempre; "louça" (= "louca", giria, sem
         acento) e "corte" (= corte de preco) so valem logo depois de "<produto> de"."""
@@ -903,14 +967,15 @@ class TestTexto(unittest.TestCase):
                 ("Kit Potes-louca", "Produto"),
                 ("Kit Potes-louca Inox", "Kit Inox"),
                 ("Kit Potes/corte Inox", "Kit Inox"),
-                ("Tábua de Corte-Louça Inox", "Tábua de Inox"),
+                # 12/12/2026: o "de"/"com" cuja palavra seguinte saiu tambem sai (nao costura "Tábua de Inox")
+                ("Tábua de Corte-Louça Inox", "Tábua Inox"),
                 ("Escorredor de Louças-Inox", "Produto"),
-                ("Kit de /louca Inox", "Kit de Inox"),  # 84a rodada: separador numa ponta tambem nao vale
-                ("Escorredor de louca- Inox", "Escorredor de Inox"),
-                ("Tábua de /Cortes/ Inox", "Tábua de Inox"),
+                ("Kit de /louca Inox", "Kit Inox"),  # 84a rodada: separador numa ponta tambem nao vale
+                ("Escorredor de louca- Inox", "Escorredor Inox"),
+                ("Tábua de /Cortes/ Inox", "Tábua Inox"),
                 ("Kit Potes-Inox", "Kit Potes-Inox"),  # composto sem duplo sentido segue valendo
                 # outro conector, repeticao, pontuacao e Unicode
-                ("Escorredor com Louça Inox", "Escorredor com Inox"),
+                ("Escorredor com Louça Inox", "Escorredor Inox"),
                 ("Escorredor de Louça Louça", "Escorredor de Louça"),
                 ("Escorredor de, Louça", "Escorredor de Louça"),
                 ("Escorredor de Ｌｏｕｃａ Inox", "Escorredor de Louca Inox"),  # largura cheia vira ASCII antes
@@ -938,6 +1003,106 @@ class TestTexto(unittest.TestCase):
                 self.assertEqual(len(partes), 1, (titulo, toks))
                 self.assertTrue(j >= 2 and V.normalizar_palavra(toks[j - 1]) == "de"
                                 and V.normalizar_palavra(toks[j - 2]) not in V.CONECTORES, (titulo, toks))
+
+    def test_1212_conector_nao_costura_palavra_que_saiu(self):
+        """1a busca real pela API (12/12/2026): o conector costurava pedacos distantes do titulo
+        ("Sutia e Liso de Alta Confortavel", "Bolsa Pequena de Impermeavel"). Titulos FICTICIOS."""
+        for titulo, esperado in [
+                ("Bolsa Feminina Pequena de Zork Impermeável", "Bolsa Feminina Pequena Impermeável"),
+                ("Caixa de Zork Verde", "Caixa Verde"),
+                ("Sutiã Fulana Beltrana com Zork e Blip Liso", "Sutiã Liso"),
+                # buraco ANTES do conector nao importa: ele fica colado a palavra seguinte
+                ("Travesseiro Zork para Gestante", "Travesseiro para Gestante"),
+                ("Kit Escova Zork com Refil", "Kit Escova com Refil"),
+                # conector no fim, no comeco ou repetido continua saindo
+                ("de Kit Potes com", "Kit Potes"),
+                ("Kit de com Potes", "Kit com Potes"),
+                # "que" so entre duas palavras do vocabulario ("Tomara que Caia")
+                ("Vestido Tomara que Caia Floral", "Vestido Tomara que Caia Floral"),
+                ("Blusa Feminina que Zork", "Blusa Feminina"),
+                ("Blusa que Zork Feminina", "Blusa Feminina")]:
+            self.assertEqual(nome_curto(titulo), esperado, titulo)
+
+    def test_1212_propriedade_conector_so_antes_da_palavra_seguinte_do_titulo(self):
+        """Milhares de titulos ao acaso: todo conector publicado tem palavra antes e, logo depois, a MESMA
+        palavra que vinha depois dele no titulo; nunca dois conectores seguidos, nunca na ponta."""
+        import random
+        from robo.texto import so_vocabulario
+        from robo import vocabulario as V
+        rnd = random.Random(1212)
+        pecas = ["Bolsa", "Feminina", "Pequena", "de", "De", "com", "para", "e", "que", "sem", "da", "Couro",
+                 "Zork", "Blip", "Impermeável", "Tomara", "Caia", "Sutiã", "Bojo", "Kit", "Potes", "Quix", "Inox",
+                 "de,", "com.", "Louça", "Escorredor", "Corte", "Tábua", "Promoção", "|", "-", "Potes-louca"]
+        for _ in range(3000):
+            toks = [rnd.choice(pecas) for _ in range(rnd.randint(1, 10))]
+            r = so_vocabulario(" ".join(toks)).split()
+            orig = [t.strip(".,:;!?") for t in toks]
+            pares = set(zip(orig, orig[1:]))
+            for j, tok in enumerate(r):
+                if V.normalizar_palavra(tok) not in V.CONECTORES:
+                    continue
+                self.assertTrue(0 < j < len(r) - 1, (toks, r))
+                self.assertNotIn(V.normalizar_palavra(r[j - 1]), V.CONECTORES, (toks, r))
+                self.assertNotIn(V.normalizar_palavra(r[j + 1]), V.CONECTORES, (toks, r))
+                self.assertIn((tok, r[j + 1]), pares, (toks, r))
+
+    def test_1212_palavras_novas_do_vocabulario(self):
+        """Palavras descritivas que faltavam (tapete de atividades, sutia com bojo, bolsa de ombro...)."""
+        for titulo in ("Tapete de Atividades Musical Interativo com Piano", "Bolsa Feminina de Ombro Tiracolo",
+                       "Sutiã com Bojo e Aro de Alta Sustentação", "Cinta Modeladora Pós-Parto",
+                       "Kit Utilidades Domésticas Cozinha", "Mop Spray com Reservatório",
+                       "Kit Camisola Longa com Robe", "Escova Sanitária Descartável com Detergente"):
+            self.assertEqual(nome_curto(titulo), titulo, titulo)
+
+    def test_1212_corte_no_limite_nunca_termina_em_conector(self):
+        from robo import vocabulario as V
+        r = nome_curto("Tapete de Atividades para Bebê Zork | Musical com Piano Interativo e Brinquedos Coloridos")
+        self.assertTrue(r.endswith("…"), r)
+        self.assertLessEqual(len(r), 71)
+        self.assertNotIn(V.normalizar_palavra(r[:-1].split()[-1]), V.CONECTORES, r)
+        for conector in sorted(V.CONECTORES):  # cada conector caindo bem no limite
+            titulo = "Tapete Infantil Musical Interativo Colorido Grande Macio Lavável " + conector + " Piano Azul"
+            r = nome_curto(titulo, limite=len("Tapete Infantil Musical Interativo Colorido Grande Macio Lavável "
+                                               + conector) + 1)
+            self.assertNotIn(V.normalizar_palavra(r.rstrip("…").split()[-1]), V.CONECTORES, (conector, r))
+        # 90a rodada (Codex): se o corte deixa menos de 2 palavras, vale a regra de sempre ("Produto")
+        self.assertEqual(nome_curto("Tapete de Atividades", limite=10), "Produto")
+        self.assertEqual(nome_curto("Tapete de Atividades Musical", limite=13), "Produto")
+        self.assertEqual(nome_curto("Tapete de Atividades Musical", limite=21), "Tapete de Atividades…")
+        # 91a rodada (Codex): limite bem no fim de uma palavra nao joga a palavra fora
+        self.assertEqual(nome_curto("Tapete de Atividades Musical", limite=20), "Tapete de Atividades…")
+        self.assertEqual(nome_curto("Tapete Infantil Musical", limite=15), "Tapete Infantil…")
+        self.assertEqual(nome_curto("Tapete Infantil Musical", limite=14), "Produto")  # "Infantil" cortado ao meio
+        # palavras de 12/12 (seladora, bacia...) para nomes de cozinha
+        for titulo in ("Mini Seladora de Embalagens Portátil", "Bacia Retrátil com Tábua de Corte",
+                       "Kit Organizadores Modulares para Geladeira", "Fatiador de Aço Inox para Legumes",
+                       "Torneira Flexível de Cozinha", "Balança Digital de Cozinha", "Boleira de Vidro com Tampa",
+                       "Porta Pão com Tampa", "Batedor Elétrico de Bebidas", "Cozedor de Ovos Elétrico", "Lixeira com Sensor",
+                       # palavras de 14/12, para nomes de moda
+                       "Calça Pantalona Feminina", "Vestido Longo Canelado", "Conjunto Canelado Blusa e Short",
+                       "Blusa Assimétrica Feminina", "Rasteirinha Trançada", "Porta Joias de Acrílico",
+                       "Kit Modelador de Cachos e Touca de Cetim",
+                       # e para cosmeticos (sem marca, sem promessa: "clareador" e "efeito" continuam fora)
+                       "Máscara Capilar Ouro Marroquino", "Protetor Solar Facial", "Gloss Labial",
+                       # 14/12: palavra com INICIAL maiuscula acentuada era recusada ("Óleo Capilar" virava "Produto")
+                       "Óleo Capilar", "Kit Óleo Capilar", "Óculos Feminino",
+                       # decoracao, 15/12 ("organica" fica fora: em cosmetico seria promessa)
+                       "Abajur de Mesa com Cúpula", "Bandeja Espelhada Dourada", "Abajur Plissado Dourado", "Kit Castiçais de Vidro",
+                       "Escultura Família com Bandeja",
+                       # beleza, 16/12 (marca nunca entra no nome: Coca-Cola, GOKOCO ficam no detalhe)
+                       "Kit Massagem Facial com Rolo de Jade", "Base Cushion", "Tint Labial", "Secador de Cabelo de Alta Velocidade",
+                       # 17/12
+                       "Máscara Capilar de Tratamento", "Kit Finalizadores Capilares", "Loção Hidratante Corporal", "Kit de Séruns Faciais Coreanos", "Mesa de Cabeceira Retrô",
+                       "Iluminador Facial", "Pó Facial Compacto", "Kit de Gloss Labial", "Abajur para Garrafa", "Kit Lavabo de Vidro",
+                       "Secador de Alta Velocidade", "Modelador de Cachos Automático", "Mini Chapinha", "Babador de Silicone",
+                       "Kit Higiene de Porcelana", "Banheira Dobrável", "Kit Higiene do Bebê", "Toalha com Capuz", "Luminária de Mesa Sem Fio",
+                       # 18/12
+                       "Óleo Labial", "Creme Hidratante Facial", "Kit Protetor Solar Facial", "Perfume Corporal", "Máscara Capilar",
+                       "Garrafa Térmica", "Kit Potes de Vidro Herméticos", "Cesta de Pão", "Kit Utensílios de Silicone", "Jogo de Talheres",
+                       "Kit Jogo Americano", "Delineador Carimbo", "Kit Esponjas de Maquiagem", "Organizador Giratório de Pincéis",
+                       "Espelho de Parede", "Kit Enfeites de Natal", "Corrente de Flores", "Manta para Sofá", "Guirlanda de Natal",
+                       "Kit Organizadores de Geladeira"):
+            self.assertEqual(nome_curto(titulo), titulo, titulo)
 
     def test_propriedade_toda_palavra_publicada_e_do_vocabulario(self):
         import random
@@ -1041,10 +1206,13 @@ class TestTexto(unittest.TestCase):
         t = mensagem(c)
         self.assertIn("Opção mais barata: de R$ 80,00 por R$ 50,00 (-38%)", t)
         self.assertFalse(any(linha.startswith("De R$") for linha in t.splitlines()), t)
-        # sem historico e com variacoes: "a partir de"
+        # sem historico e com variacoes: "A partir de" (12/12/2026: sem o "Por" na frente)
         c2 = avaliar_candidato(oferta(preco_min=50.0, preco_max=100.0), V_SEM, CFG)
         c2.link = "https://s.shopee.com.br/abc"
-        self.assertIn("Por a partir de R$ 50,00", mensagem(c2))
+        self.assertIn("\nA partir de R$ 50,00\n", mensagem(c2))
+        self.assertNotIn("Por a partir de", mensagem(c2))
+        self.assertIn("💸 a partir de R$ 50,00", legenda(c2))
+        self.assertNotIn("por a partir de", legenda(c2))
         # aviso de conferencia chega a tela nova
         c3 = avaliar_candidato(oferta(nome="Kit Higiene Bebê 5 peças"), V_OK, CFG)
         c3.link = "https://s.shopee.com.br/abc"
@@ -1269,6 +1437,22 @@ class TestRodada(unittest.TestCase):
         self.assertEqual([c.oferta.item_id for c in res.escolhidos["cozinha"]], [2])
         self.assertEqual(res.recusados["preço subiu na reconferência"], 1)
 
+    def test_90_nome_que_so_vira_produto_na_reconferencia(self):  # [auditoria] 90a rodada (Codex)
+        """O vendedor troca o titulo entre a busca e a reconferencia e o nome publicado vira "Produto": a oferta sai
+        com o motivo contado e a reserva da tag ocupa a vaga."""
+        from robo.curadoria import NOME_NAO_PUBLICAVEL
+        ofs = [oferta(item_id=1, shop_id=1, nome="Garrafa Térmica Inox", vendas=9000),
+               oferta(item_id=2, shop_id=2, nome="Tábua de Corte Bambu", vendas=500)]
+        trocado = oferta(item_id=1, shop_id=1, nome="Garrafa 2,00 X 1,50 Garrafa Térmica Inox", vendas=9000)
+        self.assertEqual(nome_curto(trocado.nome), "Produto")
+        f = dict(CFG["filtros"], max_por_tag=1, reserva_por_tag=3)
+        cfg = dict(CFG, filtros=f)
+        with tempfile.TemporaryDirectory() as tmp:
+            res = rodar(FakeClienteRodada(ofs, reconf={1: trocado}), Banco(":memory:"), cfg, Path(tmp),
+                        agora=AGORA, log=quieto)
+        self.assertEqual([c.oferta.item_id for c in res.escolhidos["cozinha"]], [2])
+        self.assertEqual(res.recusados[f"na reconferência: {NOME_NAO_PUBLICAVEL}"], 1)
+
     def test_nao_repete_e_marca_baixou_de_novo(self):  # [auditoria] memoria do que ja foi sugerido
         banco = Banco(":memory:")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1482,6 +1666,11 @@ class TestRodada(unittest.TestCase):
 
 
 class TestConfig(unittest.TestCase):
+    def test_1512_regra_da_jess_na_config(self):
+        """Pedido da Jess (15/12/2026): 40%+ de desconto, 1.000+ vendidos e nota 4,7+. Mudou de ideia? Mudar aqui tambem."""
+        f = ler_nicho()["filtros"]
+        self.assertEqual((f["desconto_minimo"], f["desconto_minimo_real"], f["vendas_minimas"], f["nota_minima"]), (40, 40, 1000, 4.7))
+
     def test_nicho_com_bom(self):  # [auditoria] Bloco de Notas salva "UTF-8 com BOM"
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "nicho.json"

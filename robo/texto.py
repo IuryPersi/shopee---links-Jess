@@ -790,7 +790,9 @@ def _no_vocabulario(tok: str) -> bool:
     if not partes:
         return False
     for parte in partes:
-        if any(not ("a" <= c.lower() <= "z" or unicodedata.combining(c) or c in "áàâãäéèêëíìîïóòôõöúùûüçñ.,:;!?'\"")
+        # 93a rodada (Codex): depois do NFC as letras acentuadas do portugues ja sao UM caractere; marca de acento
+        # que sobra solta ("O̶l̷eo", texto "zalgo") nao vale mais. Maiuscula acentuada ("Óleo") vale (c.lower()).
+        if any(not ("a" <= c.lower() <= "z" or c.lower() in "áàâãäéèêëíìîïóòôõöúùûüçñ.,:;!?'\"")
                for c in unicodedata.normalize("NFC", parte)):
             return False  # qualquer caractere fora do alfabeto latino (numeral, simbolo, outra escrita)
         w = _vocab.normalizar_palavra(parte)
@@ -817,17 +819,35 @@ def _duplo_sentido(tok: str) -> bool:
     return False
 
 
+def _so_antes_de(tok: str) -> frozenset | None:
+    """93a rodada: as palavras que podem vir LOGO DEPOIS deste token, quando ele so vale antes delas
+    (vocabulario.SO_ANTES_DE: "po" so em "Pó Facial"/"Pó Compacto"); None quando o token nao tem essa trava.
+    Olha CADA parte de um composto ("Pó-Facial"), como _duplo_sentido. SEM plural: "pos" ja e palavra propria do
+    vocabulario ("Cinta Pós-Parto") e nao pode virar "plural de pó"."""
+    for parte in re.split(r"[-/]", tok):
+        w = _vocab.normalizar_palavra(parte)
+        if w in _vocab.SO_ANTES_DE:
+            return _vocab.SO_ANTES_DE[w]
+    return None
+
+
 def so_vocabulario(n: str) -> str:
     """27a rodada: o nome publicado so tem palavras do vocabulario PERMITIDO (e conectores
     entre elas). Palavra fora - numero, romano, moeda, giria, gratuidade, comparativo,
-    marca desconhecida - sai. Fecha por construcao o que lista de proibidos nao fecha."""
-    saida = []
+    marca desconhecida - sai. Fecha por construcao o que lista de proibidos nao fecha.
+
+    12/12/2026 (1a busca real pela API): o conector so fica se a palavra LOGO DEPOIS dele no titulo
+    tambem ficou (e ja ha palavra antes). Antes bastava haver palavra permitida dos dois lados depois
+    do filtro, e o conector costurava pedacos distantes: "Bolsa Pequena de [Ombro] Impermeavel" virava
+    "Pequena de Impermeavel" e "Sutia [...] com [Bojo] e [Aro] Liso" virava "Sutia e Liso"."""
     toks = n.split()
-    mantido = [False] * len(toks)
+    mantido = [False] * len(toks)   # conector ou palavra do vocabulario
+    palavra = [False] * len(toks)   # so palavra do vocabulario (nao conector) que ficou
+    limpos = [""] * len(toks)
     for i, tok in enumerate(toks):
         w = _vocab.normalizar_palavra(tok)
         if w in _vocab.CONECTORES and all(c.isalpha() for c in tok.strip(".,:;")):
-            saida.append(tok.strip(".,:;"))
+            limpos[i] = tok.strip(".,:;")
             mantido[i] = True
         elif _no_vocabulario(tok.strip(".,:;!?")):
             limpo_tok = tok.strip(".,:;!?")
@@ -839,18 +859,25 @@ def so_vocabulario(n: str) -> str:
                                     and mantido[i - 2]
                                     and _vocab.normalizar_palavra(toks[i - 2]) not in _vocab.CONECTORES):
                     continue
-            saida.append(limpo_tok)
+            seguintes = _so_antes_de(limpo_tok)
+            if seguintes is not None:
+                # 93a rodada: "po" so como palavra sozinha e logo antes de "facial"/"compacto(a)" no TITULO
+                composto = "-" in limpo_tok or "/" in limpo_tok
+                proxima = _vocab.normalizar_palavra(toks[i + 1].strip(".,:;!?")) if i + 1 < len(toks) else ""
+                if composto or proxima not in seguintes or not _no_vocabulario(toks[i + 1].strip(".,:;!?")):
+                    continue
+            limpos[i] = limpo_tok
             mantido[i] = True
-    # conector so entre duas palavras do vocabulario
-    limpo = []
-    for k, tok in enumerate(saida):
-        if _vocab.normalizar_palavra(tok) in _vocab.CONECTORES:
-            if not limpo or k + 1 >= len(saida) or _vocab.normalizar_palavra(saida[k + 1]) in _vocab.CONECTORES:
-                continue
-            if _vocab.normalizar_palavra(limpo[-1]) in _vocab.CONECTORES:
-                continue
-        limpo.append(tok)
-    return " ".join(limpo)
+            palavra[i] = True
+    # conector so entre duas palavras do vocabulario: ja ha palavra antes e a seguinte NO TITULO ficou
+    saida, tem_palavra = [], False
+    for i in range(len(toks)):
+        if palavra[i]:
+            saida.append(limpos[i])
+            tem_palavra = True
+        elif mantido[i] and tem_palavra and i + 1 < len(toks) and palavra[i + 1]:
+            saida.append(limpos[i])
+    return " ".join(saida)
 
 
 def nome_curto(nome: str, limite: int = 70) -> str:
@@ -871,14 +898,23 @@ def nome_curto(nome: str, limite: int = 70) -> str:
         n = "Produto"
     if len(n) <= limite:
         return n
-    corte = n[:limite].rsplit(" ", 1)[0]
-    return (corte or n[:limite]).rstrip(" -|/,+") + "…"
+    corte = n[:limite]
+    if n[limite] != " ":  # 91a rodada: so sai a palavra que o limite cortou ao meio (borda exata fica)
+        corte = corte.rsplit(" ", 1)[0] if " " in corte else ""
+    toks = corte.split()
+    # 12/12/2026: o corte no limite nunca termina em conector ("...Piano Interativo e…")
+    # 93a rodada: nem em palavra que so vale ANTES de outra ("...Corretivo Pó…" perderia o "Facial")
+    while toks and (_vocab.normalizar_palavra(toks[-1]) in _vocab.CONECTORES or _so_antes_de(toks[-1]) is not None):
+        toks.pop()
+    if len(toks) < 2:  # 90a rodada: depois do corte vale a mesma regra de cima (menos de 2 palavras = generico)
+        return "Produto"
+    return " ".join(toks).rstrip(" -|/,+") + "…"
 
 
 def linha_preco(c: Candidato) -> str:
     o, v = c.oferta, c.veredito
-    prefixo = "a partir de " if tem_variacoes(o) else ""
-    texto = f"por {prefixo}{reais(o.preco_min)}"
+    # 12/12/2026: "a partir de R$ X" (antes "por a partir de R$ X", que ficava esquisito)
+    texto = f"a partir de {reais(o.preco_min)}" if tem_variacoes(o) else f"por {reais(o.preco_min)}"
     if v.confirmado and v.queda_real:
         texto += f" ({round(v.queda_real * 100)}% abaixo do preço normal)"
     return texto
@@ -915,8 +951,7 @@ def mensagem(c: Candidato, emoji: str = "🔥", canal: str = "link", cupom: str 
         else:
             linhas.append(f"De {reais(de)} por {reais(por)} (-{pct}%)")
     else:
-        prefixo = "a partir de " if tem_variacoes(o) else ""
-        linhas.append(f"Por {prefixo}{reais(por)}")
+        linhas.append(f"A partir de {reais(por)}" if tem_variacoes(o) else f"Por {reais(por)}")
     prova = []
     if o.nota is not None:
         prova.append(f"⭐ {str(round(o.nota, 1)).replace('.', ',')}")

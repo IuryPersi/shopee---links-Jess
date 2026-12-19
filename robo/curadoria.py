@@ -2,7 +2,8 @@
 
 Ordem de corte (a primeira que falhar e o motivo registrado):
   bloqueio legal/falsificacao -> fora do nicho -> honestidade do preco ->
-  desconto (real se ha historico) -> nota -> vendas -> faixa de preco -> comissao -> sem link
+  desconto (real se ha historico) -> nota -> vendas -> faixa de preco -> comissao -> sem link ->
+  nome publicavel (o filtro do nome nao pode deixar so "Produto")
 Quem passa recebe pontos (uso interno, so para ordenar) e disputa a vaga da tag.
 """
 from __future__ import annotations
@@ -373,6 +374,17 @@ class Candidato:
         return self.recusa is None
 
 
+NOME_NAO_PUBLICAVEL = 'nome não dá para publicar (o filtro do nome deixaria só "Produto")'
+
+
+def nome_publicavel(nome: str) -> bool:
+    """12/12/2026 (1a busca real pela API): 2 de 18 achados sairam como "🏠 Produto", que nao diz nada.
+    Se o filtro do nome (texto.nome_curto) nao deixa um nome de verdade, a oferta nao e escolhida e a
+    reserva da tag entra no lugar. Import aqui dentro porque texto importa curadoria (Candidato)."""
+    from .texto import nome_curto
+    return nome_curto(nome) != "Produto"
+
+
 def comissao_reais(o: Oferta) -> float | None:
     return None if o.comissao is None else o.preco_min * o.comissao
 
@@ -425,6 +437,7 @@ def avaliar_candidato(o: Oferta, v: Veredito, cfg: dict, origens: set[str] | Non
         or (None if o.comissao is None or o.comissao >= com_min
             else f"comissão abaixo de {round(com_min * 100)}%")
         or (None if (o.link_produto or o.link_oferta) else "sem link")
+        or (None if nome_publicavel(o.nome) else NOME_NAO_PUBLICAVEL)
     )
     if c.aprovado:
         c.pontos = pontuar(o, v, f.get("shop_types_bonus"))
